@@ -646,3 +646,176 @@ fn ssh_diagnostics_can_be_opened_without_typing_into_the_session(cx: &mut TestAp
         assert_eq!(s.ws.sessions[&1].input, "ls");
     });
 }
+
+#[gpui::test]
+fn choosing_an_ssh_destination_always_reviews_before_starting_a_process(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    keys(cx, "cmd-shift-o", "ctrl-shift-o");
+    cx.simulate_keystrokes("w e b - 0 1 enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Review(0, None)));
+        assert!(s.terminals.is_empty());
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "Connect via SSH");
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        assert!(s.connect_error.is_some());
+        assert_eq!(s.ws.active(), Some(1));
+        assert!(s.terminals.is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires Go, OpenSSH, a local PTY and loopback"]
+fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut TestAppContext) {
+    use crate::catalog::{Host, Profile};
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let server = dir.path().join("server");
+    let status = Command::new("go")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .args(["build", "-mod=readonly", "-o"])
+        .arg(&server)
+        .arg("./hack/desktop-loopback")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let scratch = dir.path().join("home");
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&scratch)
+        .unwrap();
+    let mut server = Command::new(server)
+        .current_dir(&scratch)
+        .env("PWD", &scratch)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let port = line.trim().parse().expect("fixture published its port");
+    cx.executor().allow_parking();
+    cx.update(omassh_terminal::bind_keys);
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    let report = crate::openssh::isolated_report();
+    assert_eq!(
+        report.client.as_ref().unwrap().executable,
+        std::path::Path::new("/usr/bin/ssh")
+    );
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.ssh = Some(report);
+            s.test_config = Some(scratch.join("ssh_config"));
+            let id = s.ws.catalog.allocate();
+            s.ws.catalog.put_host(
+                id,
+                Host {
+                    name: "loopback".into(),
+                    addr: "127.0.0.1".into(),
+                    port: Some(port),
+                    profile: Profile {
+                        user: "tester".into(),
+                        key: scratch.join("test-key").to_string_lossy().into_owned(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            cx.notify();
+        })
+    });
+    click(cx, "Connect with OpenSSH");
+    cx.simulate_keystrokes("l o o p b a c k enter");
+    click(cx, "Connect now");
+    let view = shell.read_with(cx, |s, _| s.terminal().expect("session started").clone());
+    let wait = |cx: &mut VisualTestContext, expected: &str| {
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let text = view.read_with(cx, |t, _| t.visible_text());
+            if text.contains(expected) {
+                return text;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "missing {expected} in {text}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    wait(cx, "omassh $");
+    cx.simulate_input(
+        "token=omassh; printf 'tty=%s %s\\n' \"$TERM\" \"$(tty)\"; stty size; echo ready-$token",
+    );
+    cx.simulate_keystrokes("enter");
+    let before = wait(cx, "ready-omassh");
+    assert!(before.contains("tty=xterm-256color /dev/"));
+    let dimensions = |screen: &str| {
+        screen
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter_map(|(h, w)| Some((h.parse::<usize>().ok()?, w.parse::<usize>().ok()?)))
+            .next_back()
+    };
+    let original = dimensions(&before).expect("pty dimensions");
+    keys(cx, "cmd-w", "ctrl-shift-w");
+    shell.read_with(cx, |s, _| assert_eq!(s.ws.location(4), None));
+    click(cx, "Switch to loopback session 4");
+    keys(cx, "cmd-b", "ctrl-shift-b");
+    keys(cx, "cmd-shift-p", "ctrl-shift-p");
+    cx.simulate_keystrokes("e c h o escape");
+    cx.simulate_input("stty size; echo $token-alive");
+    cx.simulate_keystrokes("enter");
+    let after = wait(cx, "omassh-alive");
+    assert!(dimensions(&after).unwrap().1 > original.1);
+    assert!(!after.contains("echostty"));
+    cx.simulate_input("printf '\\033]52;c;YmFk\\007'; echo $((21*2))");
+    cx.simulate_keystrokes("enter");
+    wait(cx, "\n42\n");
+    assert!(cx.read_from_clipboard().is_none());
+    cx.simulate_keystrokes("e x i t enter");
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if let Some(exit) = view.read_with(cx, |t, _| t.exit) {
+            assert_eq!(exit.0, Some(0));
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    click(cx, "Close ended session");
+    shell.read_with(cx, |s, _| {
+        assert!(s.terminals.is_empty() && !s.ws.sessions.contains_key(&4))
+    });
+
+    // Remove trust from this test alone. A new connection must let OpenSSH
+    // reject the host and retain the explanation on screen.
+    std::fs::write(scratch.join("known_hosts"), "").unwrap();
+    keys(cx, "cmd-shift-o", "ctrl-shift-o");
+    cx.simulate_keystrokes("l o o p b a c k enter enter");
+    let rejected = shell.read_with(cx, |s, _| s.terminal().unwrap().clone());
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if let Some(exit) = rejected.read_with(cx, |t, _| t.exit) {
+            assert_eq!(exit.0, Some(255));
+            let output = rejected.read_with(cx, |t, _| t.visible_text());
+            assert!(output.contains("Host key verification failed"));
+            assert!(!output.contains("omassh $"));
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+}

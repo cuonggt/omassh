@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod catalog;
+mod connect;
 mod diagnostics;
 mod editor;
 mod form;
@@ -27,12 +28,16 @@ enum Overlay {
     Credentials,
     Editor,
     Diagnostics,
+    SshHosts,
+    Review(Id, Option<Axis>),
+    Disconnect(Id),
     Settings,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
     Show(Overlay),
     RefreshSsh,
+    ConfirmConnect,
     Dismiss,
     ToggleGroup(Id),
     Edit(Kind, Option<Id>),
@@ -76,6 +81,10 @@ struct Choice {
 }
 struct Shell {
     ws: Workspace,
+    terminals: HashMap<Id, Entity<omassh_terminal::TerminalView>>,
+    #[cfg(test)]
+    test_config: Option<PathBuf>,
+    connect_error: Option<&'static str>,
     prefs: Settings,
     ssh: Option<openssh::Report>,
     ssh_task: Option<Task<()>>,
@@ -115,6 +124,10 @@ impl Shell {
         };
         Self {
             ws: Workspace::example(),
+            terminals: HashMap::new(),
+            #[cfg(test)]
+            test_config: None,
+            connect_error: None,
             ssh: None,
             ssh_task: None,
             prefs,
@@ -165,6 +178,7 @@ impl Shell {
             cx.notify();
             return;
         }
+        self.connect_error = None;
         let previous = self.overlay;
         self.editor = None;
         self.field_layouts.clear();
@@ -175,6 +189,14 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
+            ConfirmConnect => {
+                if let Some(Overlay::Review(host, axis)) = previous
+                    && let Err(message) = self.connect(host, axis, cx)
+                {
+                    self.connect_error = Some(message);
+                    self.overlay = previous;
+                }
+            }
             RefreshSsh => {
                 self.overlay = Some(Overlay::Diagnostics);
                 self.check_ssh(cx);
@@ -211,8 +233,14 @@ impl Shell {
             CloseTab(i) => self.ws.close_tab(i),
             Detach(id) => self.ws.detach(id),
             End(id) => {
+                if let Some(view) = self.terminals.remove(&id) {
+                    view.update(cx, |term, _| term.stop());
+                }
                 self.ws.end(id);
                 self.screens.remove(&id);
+            }
+            Split(axis) if self.terminal().is_some() => {
+                self.overlay = Some(Overlay::Review(self.ws.host().unwrap(), Some(axis)));
             }
             Split(axis) => self.ws.split(axis),
             SplitHost(host, axis) => self.ws.split_host(host, axis),
@@ -234,6 +262,13 @@ impl Shell {
             self.overlay = Some(Overlay::Settings);
         }
         if before != self.prefs {
+            if before.light != self.prefs.light || before.font != self.prefs.font {
+                for view in self.terminals.values() {
+                    view.update(cx, |term, cx| {
+                        term.configure(self.prefs.terminal_theme(), self.prefs.font, cx)
+                    });
+                }
+            }
             self.save()
         }
         self.tabs.scroll_to_item(self.ws.current);
@@ -291,6 +326,12 @@ impl Shell {
                 key("⌘ T", "Ctrl Shift T"),
                 I::Plus,
                 Show(New),
+            );
+            add(
+                "Connect with OpenSSH",
+                key("⇧ ⌘ O", "Ctrl Shift O"),
+                I::Term,
+                Show(SshHosts),
             );
             add(
                 "Toggle sidebar",
@@ -352,14 +393,20 @@ impl Shell {
                     );
                     add("Next pane", "Alt →", I::Right, NextPane(false));
                 }
-                add("Clear terminal", "Ctrl L", I::Term, Clear);
+                if self.terminal().is_none() {
+                    add("Clear terminal", "Ctrl L", I::Term, Clear);
+                }
                 add(
                     "Detach pane",
                     key("⌘ W", "Ctrl Shift W"),
                     I::Detach,
                     Detach(id),
                 );
-                add("End mock session", "exit", I::Close, End(id));
+                if self.terminal().is_some() {
+                    add("End SSH session", "", I::Close, Show(Disconnect(id)));
+                } else {
+                    add("End mock session", "exit", I::Close, End(id));
+                }
             }
             for (&id, h) in &data.hosts {
                 let shortcut = if self.ws.host() == Some(id) {
@@ -411,7 +458,9 @@ impl Shell {
                                 h.addr.clone()
                             },
                             icon: I::Server,
-                            cmd: if self.overlay == Some(New) {
+                            cmd: if self.overlay == Some(SshHosts) {
+                                Show(Review(i, None))
+                            } else if self.overlay == Some(New) {
                                 Open(i)
                             } else {
                                 Visit(i)
@@ -428,6 +477,7 @@ impl Shell {
 
 fn main() {
     gpui_platform::application().run(move |cx| {
+        omassh_terminal::bind_keys(cx);
         cx.bind_keys([KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-q"
@@ -477,6 +527,7 @@ fn main() {
                 .update(cx, |s, _, cx| {
                     s.path = None;
                     match std::env::var("OMASSH_SCENE").as_deref() {
+                        Ok("review") => s.dispatch(Cmd::Show(Overlay::Review(0, None)), cx),
                         Ok("diagnostics") => s.dispatch(Cmd::Show(Overlay::Diagnostics), cx),
                         Ok("host") => s.dispatch(Cmd::Edit(Kind::Host, Some(0)), cx),
                         Ok("group") => {

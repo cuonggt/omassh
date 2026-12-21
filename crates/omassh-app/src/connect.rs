@@ -1,0 +1,435 @@
+//! Only a confirmed review may start a network connection. Build a new
+//! argument vector from the catalog, never from a demo session or command.
+use crate::{
+    Cmd, Overlay, Shell,
+    catalog::{Catalog, Connection, Id, Kind, Method},
+    form::{valid_address, valid_jump},
+    theme::*,
+    workspace::Axis,
+};
+use gpui::{prelude::*, *};
+use omassh_terminal::{Rgb as Color, TerminalView, Theme};
+use std::{collections::HashSet, ffi::OsString};
+
+struct Plan {
+    connection: Connection,
+    auth: String,
+    args: Vec<OsString>,
+}
+
+fn valid_login(user: &str) -> bool {
+    !user.starts_with('-')
+        && user
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_.-+".contains(c))
+}
+
+fn route(data: &Catalog, mut name: String) -> Result<String, &'static str> {
+    let mut hops = Vec::new();
+    let mut seen = HashSet::new();
+    while !name.is_empty() {
+        if let Some(id) = data.named(Kind::Host, &name) {
+            if !seen.insert(id) {
+                return Err("Remove the loop in this jump route.");
+            }
+            let host = &data.hosts[&id];
+            let fields = data.resolve(&host.profile);
+            if !valid_address(&host.addr) || !valid_login(&fields.user.text) {
+                return Err("Check the jump host’s address and username.");
+            }
+            let mut dest = host.addr.clone();
+            if dest.contains(':') && !dest.starts_with('[') {
+                dest = format!("[{dest}]");
+            }
+            if let Some(port) = host.port {
+                dest.push_str(&format!(":{port}"));
+            }
+            if !fields.user.text.is_empty() {
+                dest = format!("{}@{dest}", fields.user.text);
+            }
+            hops.push(dest);
+            name = fields.jump.text;
+        } else {
+            if !valid_jump(&name) || name.split_once('@').is_some_and(|(u, _)| !valid_login(u)) {
+                return Err("Check the jump destination.");
+            }
+            hops.push(name);
+            break;
+        }
+    }
+    hops.reverse();
+    Ok(hops.join(","))
+}
+
+fn plan(data: &Catalog, id: Id) -> Result<Plan, &'static str> {
+    let h = data.hosts.get(&id).ok_or("Choose an existing host.")?;
+    let fields = data.resolve(&h.profile);
+    let user = fields.user.text;
+    if !valid_address(&h.addr) || !valid_login(&user) || h.port == Some(0) {
+        return Err("Check the address, port and SSH username in the host editor.");
+    }
+    let jump = route(data, fields.jump.text)?;
+    // A new interactive session must not reuse an existing control master
+    // or start configured forwards or a remote command behind the preview.
+    let mut args: Vec<OsString> = [
+        "-tt",
+        "-o",
+        "ControlPath=none",
+        "-o",
+        "ControlMaster=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "PermitLocalCommand=no",
+        "-o",
+        "RemoteCommand=none",
+        "-o",
+        "ConnectTimeout=15",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    if !user.is_empty() {
+        args.extend(["-l".into(), user.clone().into()]);
+    }
+    if let Some(port) = h.port {
+        args.extend(["-p".into(), port.to_string().into()]);
+    }
+    if !jump.is_empty() {
+        args.extend(["-J".into(), jump.clone().into()]);
+    }
+    let key = fields.key.text;
+    let auth = if !key.is_empty() {
+        if key.contains(char::is_control)
+            || key.contains("PRIVATE KEY-----")
+            || key.starts_with('-')
+        {
+            return Err("Choose a private key file by its path.");
+        }
+        args.extend(
+            ["-o", "IdentitiesOnly=yes", "-i", &key]
+                .into_iter()
+                .map(OsString::from),
+        );
+        format!("Key  ·  {key}")
+    } else {
+        match fields.method {
+            Some(Method::Password) => {
+                args.extend(
+                    [
+                        "-o",
+                        "PreferredAuthentications=keyboard-interactive,password",
+                    ]
+                    .into_iter()
+                    .map(OsString::from),
+                );
+                "Password  ·  Prompt in terminal".into()
+            }
+            Some(Method::Agent) => {
+                args.extend(
+                    [
+                        "-o",
+                        "IdentityFile=none",
+                        "-o",
+                        "IdentitiesOnly=no",
+                        "-o",
+                        "PreferredAuthentications=publickey",
+                    ]
+                    .into_iter()
+                    .map(OsString::from),
+                );
+                "SSH agent".into()
+            }
+            _ => "OpenSSH defaults".into(),
+        }
+    };
+    let address = h.addr.trim_start_matches('[').trim_end_matches(']');
+    args.extend(["--".into(), address.into()]);
+    let mut connection = data.connect(id);
+    connection.user = user;
+    connection.jump = jump;
+    Ok(Plan {
+        args,
+        connection,
+        auth,
+    })
+}
+
+impl Settings {
+    pub fn terminal_theme(&self) -> Theme {
+        let c = self.colors();
+        let h = Color::hex;
+        let palette = if self.light {
+            [
+                0x202a40, 0xb42642, 0x147458, 0x98570c, 0x235aae, 0x6540a0, 0x126882, 0x707a90,
+                0x596677, 0xc13254, 0x08755f, 0x935703, 0x235ab9, 0x7540bb, 0x006e88, 0x374566,
+            ]
+        } else {
+            [
+                0x32344a, 0xf7768e, 0x73d6ac, 0xe0af68, 0x8cb4ff, 0xbb9af7, 0x69cbd4, 0xc1c9df,
+                0x65738a, 0xff8097, 0x94e8bd, 0xf1bc74, 0x99bfff, 0xc5adff, 0x89ddff, 0xe7ebf8,
+            ]
+        };
+        Theme {
+            fg: h(c.text),
+            bg: h(c.base),
+            cursor: h(c.blue),
+            selection_bg: h(c.selected),
+            palette16: palette.map(h),
+        }
+    }
+}
+
+impl Shell {
+    pub fn terminal(&self) -> Option<&Entity<TerminalView>> {
+        self.terminals.get(&self.ws.active()?)
+    }
+
+    pub fn session_label(&self, id: Id, cx: &App) -> Option<&'static str> {
+        let terminal = self.terminals.get(&id)?.read(cx);
+        Some(match terminal.exit {
+            None => "SSH",
+            Some(omassh_terminal::Exit(Some(0))) => "Ended",
+            Some(omassh_terminal::Exit(Some(255))) => "SSH disconnected",
+            Some(_) => "Session ended",
+        })
+    }
+
+    fn client(&self) -> Result<&std::path::Path, &'static str> {
+        self.ssh
+            .as_ref()
+            .ok_or("Checking OpenSSH…")?
+            .client
+            .as_ref()
+            .map(|c| c.executable.as_path())
+            .map_err(|_| "Open SSH diagnostics and check the client installation.")
+    }
+
+    pub fn connect(
+        &mut self,
+        host: Id,
+        axis: Option<Axis>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let plan = plan(&self.ws.catalog, host)?;
+        // Tests must opt in to a dedicated config with a pinned loopback key.
+        #[cfg(test)]
+        let plan = {
+            let mut plan = plan;
+            let config = self.test_config.as_ref().ok_or("Missing test config.")?;
+            plan.args
+                .splice(0..0, [OsString::from("-F"), config.as_os_str().to_owned()]);
+            plan
+        };
+        let terminal = TerminalView::open(
+            self.client()?,
+            &plan.args,
+            self.prefs.terminal_theme(),
+            self.prefs.font,
+            cx,
+        )
+        .map_err(
+            |_| "Could not start the terminal. Check the OpenSSH installation and try again.",
+        )?;
+        cx.subscribe(&terminal, |_, _, _: &omassh_terminal::Exit, cx| cx.notify())
+            .detach();
+        let id = self.ws.open_ssh(host, plan.connection, axis);
+        self.terminals.insert(id, terminal);
+        Ok(())
+    }
+
+    pub fn review(&self, host: Id, axis: Option<Axis>, cx: &mut Context<Self>) -> Div {
+        let c = self.prefs.colors();
+        let details = plan(&self.ws.catalog, host);
+        let client = self.client();
+        let problem = self
+            .connect_error
+            .or_else(|| details.as_ref().err().copied())
+            .or_else(|| client.err());
+        let field = |name: &'static str, value: String| {
+            row()
+                .gap(px(10.))
+                .min_w_0()
+                .child(
+                    div()
+                        .w(px(108.))
+                        .flex_none()
+                        .text_color(rgb(c.muted))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .id(name)
+                        .overflow_x_scroll()
+                        .whitespace_nowrap()
+                        .child(value),
+                )
+        };
+        let mut body = col().px(px(20.)).py(px(16.)).gap(px(13.));
+        if let Ok(plan) = details {
+            let h = plan.connection;
+            let dest = if h.user.is_empty() {
+                h.addr
+            } else {
+                format!("{}@{}", h.user, h.addr)
+            };
+            body = body
+                .child(field("Destination", dest))
+                .child(field("Sign in with", plan.auth));
+            if !h.jump.is_empty() {
+                body = body.child(field("Jump via", h.jump)).child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted))
+                        .child("OpenSSH config and your agent supply jump host identities."),
+                );
+            }
+        }
+        if let Ok(path) = client {
+            body = body.child(field("Client", path.to_string_lossy().into_owned()));
+        }
+        body=body.child(div().text_size(px(12.)).line_height(px(18.)).text_color(rgb(if problem.is_some(){c.amber}else{c.muted}))
+            .child(problem.unwrap_or("This opens a real SSH session. Verify any new host fingerprint before accepting it. Quitting Omassh ends the session.")));
+        let action = if problem.is_some() && client.is_err() {
+            self.button(
+                "open-ssh-check",
+                "Open diagnostics",
+                Cmd::Show(Overlay::Diagnostics),
+                cx,
+            )
+            .child("Diagnostics")
+        } else {
+            self.button("connect-now", "Connect now", Cmd::ConfirmConnect, cx)
+                .gap(px(8.))
+                .child("Connect")
+                .child(key("↵", c))
+        };
+        col()
+            .w(px(498.))
+            .child(
+                row()
+                    .px(px(18.))
+                    .h(px(50.))
+                    .gap(px(10.))
+                    .border_b_1()
+                    .border_color(rgb(c.line))
+                    .child(icon(Icon::Term).text_color(rgb(c.blue)))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Connect with OpenSSH"),
+                    )
+                    .child(spacer())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(c.dim))
+                            .child(match axis {
+                                None => "New tab",
+                                Some(Axis::Down) => "Split down",
+                                Some(Axis::Right) => "Split right",
+                            }),
+                    ),
+            )
+            .child(body)
+            .child(
+                row()
+                    .h(px(52.))
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .border_t_1()
+                    .border_color(rgb(c.line))
+                    .child(
+                        self.button(
+                            "review-edit",
+                            "Edit destination",
+                            Cmd::Edit(Kind::Host, Some(host)),
+                            cx,
+                        )
+                        .p(px(6.))
+                        .gap(px(6.))
+                        .text_color(rgb(c.muted))
+                        .child(icon(Icon::Edit))
+                        .child("Edit host"),
+                    )
+                    .child(spacer())
+                    .child(
+                        self.button("review-cancel", "Cancel", Cmd::Dismiss, cx)
+                            .px(px(10.))
+                            .h(px(30.))
+                            .child("Cancel"),
+                    )
+                    .child(
+                        action
+                            .h(px(30.))
+                            .px(px(12.))
+                            .bg(rgb(c.selected))
+                            .text_color(rgb(c.blue)),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan;
+    use crate::{catalog::Profile, mock};
+    use std::ffi::OsString;
+    fn option<'a>(args: &'a [OsString], flag: &str) -> Option<&'a str> {
+        args.windows(2)
+            .find(|p| p[0] == flag)
+            .and_then(|p| p[1].to_str())
+    }
+
+    #[test]
+    fn a_jump_uses_the_saved_address_and_its_own_username_and_port() {
+        let mut db = mock::sample();
+        db.hosts.get_mut(&3).unwrap().port = Some(2222);
+        let args = plan(&db, 0).unwrap().args;
+        assert_eq!(option(&args, "-J"), Some("ops@10.1.3.17:2222"));
+        assert_eq!(option(&args, "-l"), Some("deploy"));
+        assert_eq!(option(&args, "-i"), Some("~/.ssh/prod_ed25519"));
+        assert_eq!(option(&args, "--"), Some("10.0.1.11"));
+    }
+
+    #[test]
+    fn a_key_path_is_one_argument_and_no_demo_username_leaks_into_ssh() {
+        let mut db = mock::sample();
+        let h = db.hosts.get_mut(&0).unwrap();
+        h.addr = "[::1]".into();
+        h.port = Some(2202);
+        h.profile = Profile {
+            key: "/test files/work key".into(),
+            ..Default::default()
+        };
+        let args = plan(&db, 0).unwrap().args;
+        assert_eq!(option(&args, "-i"), Some("/test files/work key"));
+        assert_eq!(option(&args, "-p"), Some("2202"));
+        assert_eq!(option(&args, "--"), Some("::1"));
+        assert_eq!(option(&args, "-l"), None);
+        assert!(!args.iter().any(|a| a == "StrictHostKeyChecking=no"));
+    }
+
+    #[test]
+    fn untrusted_fields_cannot_become_ssh_options_or_proxy_expressions() {
+        let mut db = mock::sample();
+        for jump in [
+            "-other",
+            "who;cmd@host",
+            "who$(cmd)@host",
+            "ops@host,other",
+            "web-01",
+        ] {
+            db.hosts.get_mut(&0).unwrap().profile.jump = jump.into();
+            assert!(plan(&db, 0).is_err(), "{jump}");
+        }
+        let h = db.hosts.get_mut(&0).unwrap();
+        h.profile = Profile::default();
+        h.addr = "-oProxyCommand=bad".into();
+        assert!(plan(&db, 0).is_err());
+    }
+}

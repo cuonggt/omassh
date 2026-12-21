@@ -151,7 +151,15 @@ impl Shell {
                 .when(active, |d| {
                     d.bg(rgb(c.base)).font_weight(FontWeight::MEDIUM)
                 })
-                .child(dot(c.green))
+                .child(dot(if let Some(t) = self.terminals.get(&tab.focus) {
+                    if t.read(cx).exit.is_some() {
+                        c.dim
+                    } else {
+                        c.green
+                    }
+                } else {
+                    c.dim
+                }))
                 .child(div().max_w(px(175.)).truncate().child(label))
                 .child(
                     self.tool(
@@ -175,6 +183,23 @@ impl Shell {
                 cx,
             ))
             .child(self.drag_area().min_w(px(16.)))
+            .child(
+                self.button(
+                    "ssh-open",
+                    "Connect with OpenSSH",
+                    Cmd::Show(Overlay::SshHosts),
+                    cx,
+                )
+                .flex_none()
+                .h(px(28.))
+                .px(px(9.))
+                .gap(px(5.))
+                .text_size(px(12.))
+                .bg(rgb(c.selected))
+                .text_color(rgb(c.blue))
+                .child(icon(Icon::Term))
+                .child("SSH"),
+            )
             .child(self.tool(
                 "commands",
                 "Command palette",
@@ -300,7 +325,10 @@ impl Shell {
             }
             let h = &data.hosts[&i];
             let current = self.ws.host() == Some(i);
-            let live = self.ws.sessions.values().any(|s| s.host == i);
+            let live = self
+                .terminals
+                .iter()
+                .any(|(id, t)| self.ws.sessions[id].host == i && t.read(cx).exit.is_none());
             let label = col()
                 .min_w_0()
                 .flex_1()
@@ -342,6 +370,7 @@ impl Shell {
             let h = &s.connection;
             let active = self.ws.active() == Some(id);
             let detached = self.ws.location(id).is_none();
+            let ssh = self.session_label(id, cx);
             live = live.child(
                 self.button(
                     ("session", id),
@@ -354,7 +383,13 @@ impl Shell {
                 .px(px(10.))
                 .gap(px(10.))
                 .when(active, |d| d.bg(rgb(c.hover)))
-                .child(icon(Icon::Term).text_color(rgb(if detached { c.amber } else { c.green })))
+                .child(icon(Icon::Term).text_color(rgb(if detached {
+                    c.amber
+                } else if ssh == Some("SSH") {
+                    c.green
+                } else {
+                    c.dim
+                })))
                 .child(
                     col()
                         .flex_1()
@@ -365,7 +400,13 @@ impl Shell {
                                 .truncate()
                                 .text_size(px(11.))
                                 .text_color(rgb(c.dim))
-                                .child(if detached {
+                                .child(if let Some(status) = ssh {
+                                    format!(
+                                        "{} · {}",
+                                        status,
+                                        if detached { "Detached" } else { &h.addr }
+                                    )
+                                } else if detached {
                                     "Detached".into()
                                 } else {
                                     format!("{} · {}", h.user, s.path)
@@ -496,7 +537,11 @@ impl Shell {
                     .truncate()
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(format!("{}@{}", h.user, h.name)),
+                    .child(if h.user.is_empty() {
+                        h.name.clone()
+                    } else {
+                        format!("{}@{}", h.user, h.name)
+                    }),
             )
             .when(b.w > 410., |d| {
                 d.child(
@@ -513,7 +558,68 @@ impl Shell {
                 )
             })
             .child(spacer());
-        if b.w > 240. {
+        if let Some(status) = self.session_label(id, cx) {
+            let exited = status != "SSH";
+            if b.w > 345. || !exited {
+                header = header.child(
+                    row()
+                        .flex_none()
+                        .gap(px(6.))
+                        .px(px(6.))
+                        .text_size(px(11.))
+                        .text_color(rgb(if exited { c.amber } else { c.green }))
+                        .child(dot(if exited { c.amber } else { c.green }))
+                        .child(status),
+                );
+            }
+            if exited && b.w > 300. {
+                header = header.child(
+                    self.button(
+                        ("retry", id),
+                        "Reconnect",
+                        Cmd::Show(Overlay::Review(s.host, None)),
+                        cx,
+                    )
+                    .px(px(7.))
+                    .h(px(24.))
+                    .text_color(rgb(c.blue))
+                    .child("Reconnect"),
+                );
+            }
+            header = header.child(self.tool(
+                ("end-ssh", id),
+                if exited {
+                    "Close ended session"
+                } else {
+                    "End SSH session"
+                },
+                Icon::Square,
+                if exited {
+                    Cmd::End(id)
+                } else {
+                    Cmd::Show(Overlay::Disconnect(id))
+                },
+                cx,
+            ));
+        } else if b.w > 320. {
+            header = header.child(
+                self.button(
+                    ("connect", id),
+                    "Connect via SSH",
+                    Cmd::Show(Overlay::Review(s.host, None)),
+                    cx,
+                )
+                .flex_none()
+                .px(px(8.))
+                .h(px(24.))
+                .text_size(px(12.))
+                .gap(px(5.))
+                .text_color(rgb(c.blue))
+                .child("Connect")
+                .child(icon(Icon::Right).size(px(12.))),
+            );
+        }
+        if b.w > 300. {
             header = header
                 .child(self.tool(
                     ("right", id),
@@ -546,6 +652,33 @@ impl Shell {
             Cmd::Detach(id),
             cx,
         ));
+        let pane = b
+            .element()
+            .flex()
+            .flex_col()
+            .bg(rgb(c.base))
+            .rounded(px(9.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(if active && split { c.blue } else { c.base }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.ws.focus(id);
+                    cx.notify();
+                }),
+            )
+            .child(header);
+        if let Some(view) = self.terminals.get(&id) {
+            return pane.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(view.clone()),
+            );
+        }
         let font = self.prefs.font as f32;
         let family = if cfg!(target_os = "macos") {
             "Menlo"
@@ -629,23 +762,7 @@ impl Shell {
                     .child(StyledText::new(value).with_highlights(spans)),
             );
         }
-        b.element()
-            .flex()
-            .flex_col()
-            .bg(rgb(c.base))
-            .rounded(px(9.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(if active && split { c.blue } else { c.base }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.ws.focus(id);
-                    cx.notify();
-                }),
-            )
-            .child(header)
-            .child(body)
+        pane.child(body)
             .when(active && self.overlay.is_none(), |d| {
                 d.child(self.input_target(cx))
             })
@@ -833,6 +950,21 @@ impl Shell {
             .border_color(rgb(c.line))
             .bg(rgb(c.raised))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if let Overlay::Review(host, axis) = overlay {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.review(host, axis, cx)));
+        }
+        if let Overlay::Disconnect(id) = overlay {
+            let name = &self.ws.sessions[&id].connection.name;
+            return base.pt_0().items_center().child(frame.child(col().w(px(410.)).p(px(20.)).gap(px(16.))
+                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).truncate().child(format!("End SSH session on {name}?")))
+                .child(div().text_color(rgb(c.muted)).child("This closes the connection and removes its scrollback. Detach to keep it running in Omassh."))
+                .child(row().gap(px(8.)).child(spacer())
+                    .child(self.button("cancel-end","Cancel",Cmd::Dismiss,cx).px(px(10.)).h(px(30.)).child("Cancel"))
+                    .child(self.button("end-now","End session",Cmd::End(id),cx).px(px(10.)).h(px(30.)).bg(rgb(c.selected)).text_color(rgb(c.amber)).child("End session")))));
+        }
         if overlay == Overlay::Diagnostics {
             return base
                 .pt_0()
@@ -844,7 +976,8 @@ impl Shell {
         }
         let (title, action) = match overlay {
             Overlay::Commands => ("Search commands", "Run"),
-            Overlay::New => ("New session", "Open new"),
+            Overlay::SshHosts => ("Choose a host for SSH", "Review"),
+            Overlay::New => ("New demo session", "Open new"),
             Overlay::Credentials => ("Search credentials", "Edit"),
             _ => ("Find host, address or tag", "Open"),
         };
@@ -954,6 +1087,14 @@ impl Render for Shell {
             8.
         };
         let c = self.prefs.colors();
+        let focus = self
+            .terminal()
+            .filter(|_| self.overlay.is_none())
+            .map(|t| t.read(cx).focus_handle())
+            .unwrap_or_else(|| self.focus.clone());
+        if !focus.is_focused(window) {
+            window.focus(&focus, cx);
+        }
         for &id in self.ws.sessions.keys() {
             self.screens.entry(id).or_default();
         }
@@ -1073,7 +1214,15 @@ impl Render for Shell {
             .text_color(rgb(c.dim))
             .child(icon(Icon::Layers))
             .child("Omassh")
-            .child(div().text_color(rgb(c.amber)).child("Demo"));
+            .child(
+                if let Some(status) = self.ws.active().and_then(|id| self.session_label(id, cx)) {
+                    div()
+                        .text_color(rgb(if status == "SSH" { c.green } else { c.amber }))
+                        .child(if status == "SSH" { "OpenSSH" } else { status })
+                } else {
+                    div().text_color(rgb(c.amber)).child("Demo")
+                },
+            );
         if let Some(msg) = &self.warning {
             footer = footer.child(div().truncate().child(msg.clone()))
         } else if let Some(i) = self.ws.host() {

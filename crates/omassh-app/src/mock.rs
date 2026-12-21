@@ -101,7 +101,12 @@ pub struct Session {
 
 impl Session {
     pub fn new(index: usize, connection: Connection) -> Self {
-        let mut s = Self {
+        let mut s = Self::empty(index, connection);
+        s.seed(index);
+        s
+    }
+    pub fn empty(index: usize, connection: Connection) -> Self {
+        Self {
             host: index,
             connection,
             input: String::new(),
@@ -115,7 +120,10 @@ impl Session {
             history: vec![],
             position: 0,
             draft: String::new(),
-        };
+        }
+    }
+    fn seed(&mut self, index: usize) {
+        let s = self;
         s.line(
             Dim,
             format!(
@@ -140,7 +148,6 @@ impl Session {
             );
             s.line(Text, "");
         }
-        s
     }
     pub fn prompt(&self) -> Line {
         let h = &self.connection;

@@ -1,0 +1,13 @@
+[package]
+name = "ghostty-sys"
+version = "0.0.0"
+description = "Generated bindings to upstream libghostty-vt (.tools/ghostty)"
+edition = "2024"
+# Lifted from herdr-app (github.com/herdrdev/herdr-app, crates/ghostty-sys),
+# Apache-2.0; see NOTICE.
+license = "Apache-2.0"
+publish = false
+links = "ghostty-vt"
+
+[build-dependencies]
+bindgen = "0.72"

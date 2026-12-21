@@ -1,19 +1,21 @@
 # Omassh Desktop
 
-The desktop app is a native Rust and GPUI workspace with a simulated terminal.
-The **Demo** workspace starts with sample data. Host, group and credential
-changes last until you quit. Only display preferences persist. Use dummy
-values. Omassh checks the local OpenSSH client and agent at launch. The demo
-does not connect to hosts, run typed commands, open private keys, access the
-keychain or read the Go database. Typed commands stay in memory until the
-session ends or you quit.
+The native GPUI workspace opens with three **Demo** tabs. Select **SSH** to
+start an interactive terminal using the local OpenSSH client. Omassh checks
+that client and its agent at launch. It only connects when you confirm a
+destination. Host, group and credential edits last until you quit. Only
+display preferences persist. The desktop preview leaves the Go database alone.
 
 ## Run it
 
-From the repository root, with stable Rust and a native development toolchain
-(the initial build used Rust 1.100.1 on Apple Silicon):
+Use stable Rust, a native development toolchain with libclang, Git, curl,
+Python 3 and OpenSSH. From the repository root on macOS or Linux, fetch
+Zig 0.16.0 and Ghostty at `291fd05` once, then run the app. The fetch script
+checks the compiler archive and keeps both dependencies under `.tools/`. Zig downloads
+build dependencies on the first build.
 
 ```sh
+./hack/desktop-deps.sh
 cargo run --locked -p omassh-app
 ```
 
@@ -22,6 +24,46 @@ librsvg for `rsvg-convert`, then run `./hack/desktop-macos.sh`. The script
 prints the path of the ad hoc signed app and leaves installation to you.
 This build has been exercised on Apple Silicon. Linux and Windows still need
 native verification.
+
+## Connect with OpenSSH
+
+1. Use **New host** to enter a name, address and optional port for a server
+   you control. Set a username and private key path or choose a credential.
+   For an OpenSSH config alias, enter the alias as the address. Leave fields
+   blank to use OpenSSH defaults. Save the host.
+2. Click **SSH** in the title bar or press **Cmd+Shift+O** on macOS.
+   Search for the host and press Enter to review it. Shift+Enter requests
+   a right split and Option+Enter requests a lower split. The **Connect**
+   button on a demo pane also opens the review for its saved host.
+3. Check the destination, identity, jump route and executable. **Connect**
+   on the review opens a real network connection, including for sample
+   addresses. OpenSSH applies your SSH configuration and normal host key
+   checks. Verify a new host fingerprint independently before accepting it.
+   Enter passwords or key passphrases only at the OpenSSH prompt.
+4. Look for **SSH** in the pane and **OpenSSH** in the footer. Try `tty`
+   and `stty size`. Resize the sidebar or split the pane and run
+   `stty size` again. A split of an SSH pane asks you to review a new
+   connection. Editing a host leaves running sessions unchanged.
+5. Close a pane or tab to detach it. Click its row under **Sessions** to
+   resume the same shell. To disconnect, type `exit` at the remote shell
+   or choose **End SSH session** and confirm. After remote exit, inspect
+   the last output, reconnect in a new tab or close the ended session.
+   **Quitting Omassh ends all SSH sessions**, including detached ones.
+
+The review uses the effective username, key and jump route from the host
+and its groups. A resolved key path takes precedence. OpenSSH handles
+agent authentication and interactive password prompts. Jump hosts use
+`-J` with their resolved addresses, users and ports. Configure jump
+identities in OpenSSH or your agent. The app starts a separate client
+without agent forwarding, connection sharing or configured port forwards.
+It does not supply the password editor's dummy text.
+
+The terminal supports scrollback, full-screen programs, terminal mouse
+reporting and composed text. Hold Shift to select text in a mouse-aware
+program. Copy sends only your selection to the clipboard. Remote OSC 52
+clipboard requests are disabled. Paste respects bracketed paste mode and
+is limited to 1 MiB. Ctrl+C, Ctrl+L, arrows and Escape go to the program.
+Use the zoom shortcut again to restore a zoomed SSH pane.
 
 ## Check OpenSSH
 
@@ -61,7 +103,7 @@ runs in the background with a three-second timeout. The report omits the
 socket address, key fingerprints, comments and raw command output. The app
 neither changes the agent nor saves the report.
 
-## Try the workspace
+## Try the demo workspace
 
 1. Open **Find host or tag**, type `redis`, then press Shift+Enter. A new
    worker terminal opens to the right of web-01. Drag the divider to resize.
@@ -84,7 +126,9 @@ neither changes the agent nor saves the report.
 | Edit current host or selected search result | Cmd+E | Ctrl+Shift+H |
 | Credentials | Cmd+Shift+L | Ctrl+Shift+L |
 | Find host | Cmd+K | Ctrl+Shift+K |
-| New session | Cmd+T | Ctrl+Shift+T |
+| Choose SSH host | Cmd+Shift+O | Ctrl+Shift+O |
+| Copy or paste in SSH | Cmd+C or Cmd+V | Ctrl+Shift+C or Ctrl+Shift+V |
+| New demo session | Cmd+T | Ctrl+Shift+T |
 | Command palette | Cmd+Shift+P | Ctrl+Shift+P |
 | Toggle sidebar | Cmd+B | Ctrl+Shift+B |
 | Settings | Cmd+, | Ctrl+, |
@@ -159,7 +203,8 @@ Canceling the outer draft leaves that credential available in the demo.
 
 Deleting a credential clears its direct assignments. Deleting a group moves
 its direct hosts and subgroups up one level. To delete a host, first remove
-it from saved jump routes and end any of its demo sessions with `exit`.
+it from saved jump routes, end its demo sessions with `exit` and close
+any SSH sessions, including detached or ended ones.
 
 ## Preferences and tests
 
@@ -185,9 +230,20 @@ checks the loaded state, then stops the agent and checks the stale socket.
 cargo test --locked -p omassh-app a_disposable_agent -- --ignored
 ```
 
+With the repository's Go toolchain installed, exercise the whole SSH path
+through GPUI. This opt-in test starts a private loopback server, generates
+temporary keys and pins its host key. It uses a dedicated OpenSSH config
+with the agent disabled. It checks interactive commands, a real remote PTY,
+resize, detach, resume, clipboard isolation and exit. It needs no external
+host or personal SSH credentials.
+
+```sh
+cargo test --locked -p omassh-app interactive_openssh -- --ignored
+```
+
 To capture a native frame on macOS, use a test build. The window exits
 after saving. Omit `OMASSH_SCENE` for the default session, or use
-`split`, `commands`, `settings`, `diagnostics`, `host`, `group`, `credential`, `password`,
+`split`, `commands`, `settings`, `diagnostics`, `review`, `host`, `group`, `credential`, `password`,
 `suggestions` or `errors`. Add `OMASSH_SMALL=1` for a 740 × 470 window.
 
 ```sh
@@ -201,5 +257,7 @@ responses in `mock.rs`, and inheritance and routes in `catalog.rs`.
 `form.rs` builds and validates drafts. `editor.rs` renders the editors and
 handles their commands. Input, workspace rendering and preferences live in
 `input.rs`, `ui.rs` and `theme.rs`. Local discovery lives in `openssh.rs`
-and the status panel in `diagnostics.rs`. Real terminal emulation,
-persistent sessions and SSH connections belong to later milestones.
+and the status panel in `diagnostics.rs`. The connection review and argument
+builder live in `connect.rs`. The `omassh-terminal` crate runs the client on
+a PTY, parses output on a reader thread with libghostty-vt and draws the
+grid in GPUI. See its [attribution](../crates/omassh-terminal/NOTICE).

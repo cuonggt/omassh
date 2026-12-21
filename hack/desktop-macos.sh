@@ -18,6 +18,10 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Omassh.icns"
 install -m 755 "$target/debug/omassh-app" "$app/Contents/MacOS/Omassh"
+licenses="$app/Contents/Resources/Licenses"
+mkdir -p "$licenses"
+cp LICENSE crates/omassh-terminal/{NOTICE,LICENSE-APACHE,LICENSE-GHOSTTY} "$licenses/"
+cp crates/ghostty-sys/NOTICE "$licenses/NOTICE-ghostty-sys"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

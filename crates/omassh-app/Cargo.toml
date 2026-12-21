@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+omassh-terminal = { path = "../omassh-terminal" }
 async-io = "2"
 async-process = "2"
 futures-lite = "2"

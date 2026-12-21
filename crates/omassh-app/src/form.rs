@@ -87,7 +87,7 @@ pub fn tags(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn valid_address(addr: &str) -> bool {
+pub(crate) fn valid_address(addr: &str) -> bool {
     if addr.starts_with('[') || addr.ends_with(']') {
         return addr
             .strip_prefix('[')
@@ -110,7 +110,7 @@ fn valid_address(addr: &str) -> bool {
     }) && !addr.ends_with("..")
 }
 
-fn valid_jump(value: &str) -> bool {
+pub(crate) fn valid_jump(value: &str) -> bool {
     let addr = match value.split_once('@') {
         Some((user, addr))
             if !user.is_empty()

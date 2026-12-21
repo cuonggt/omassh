@@ -62,7 +62,7 @@ impl Shell {
                 e.picker = None;
                 e.deleting = true;
                 if e.kind == Kind::Host && self.ws.sessions.values().any(|s| Some(s.host) == e.id) {
-                    e.blocked = Some("End this host’s demo sessions with exit first.");
+                    e.blocked = Some("End this host’s sessions before deleting it.");
                 }
             }
             Confirm => {
@@ -735,10 +735,10 @@ impl Shell {
                 refs.join(", ")
             };
             let hint = match e.method {
-                Method::Key => "Only a path is needed. The demo never opens your private key.",
+                Method::Key => "Enter a file path. OpenSSH reads the key when you connect.",
                 Method::Agent => self.agent_hint(),
                 Method::Password => {
-                    "Use dummy text. The demo only counts characters and never opens your keychain."
+                    "Use dummy text here. Enter the real password only at the OpenSSH prompt."
                 }
             };
             details = details

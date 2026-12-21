@@ -4,9 +4,14 @@ use unicode_segmentation::UnicodeSegmentation;
 
 impl Shell {
     fn edit_selected(&self) -> Option<Cmd> {
-        if matches!(self.overlay, Some(Overlay::Hosts | Overlay::New)) {
+        if matches!(
+            self.overlay,
+            Some(Overlay::Hosts | Overlay::New | Overlay::SshHosts)
+        ) {
             match self.choices().get(self.choice)?.cmd {
-                Cmd::Visit(i) | Cmd::Open(i) => Some(Cmd::Edit(Kind::Host, Some(i))),
+                Cmd::Visit(i) | Cmd::Open(i) | Cmd::Show(Overlay::Review(i, _)) => {
+                    Some(Cmd::Edit(Kind::Host, Some(i)))
+                }
                 _ => None,
             }
         } else {
@@ -22,7 +27,13 @@ impl Shell {
                 }
                 Some(e.values.entry(e.focus).or_default())
             }
-            Some(Overlay::Settings | Overlay::Diagnostics) => None,
+            Some(
+                Overlay::Settings
+                | Overlay::Diagnostics
+                | Overlay::Review(..)
+                | Overlay::Disconnect(_),
+            ) => None,
+            None if self.terminal().is_some() => None,
             Some(_) => Some(&mut self.query),
             None => self.active_mut().map(|s| &mut s.input),
         }
@@ -60,6 +71,18 @@ impl Shell {
             }
             return;
         }
+        if let Some(dialog @ (Review(..) | Disconnect(_))) = self.overlay {
+            match (key, dialog) {
+                ("enter", Review(..)) => self.dispatch(ConfirmConnect, cx),
+                ("enter", Disconnect(id)) => self.dispatch(End(id), cx),
+                ("escape", _) => self.dispatch(Dismiss, cx),
+                ("w", _) if shortcut => self.dispatch(Dismiss, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.overlay == Some(Diagnostics) {
             match key {
                 "escape" | "enter" => self.dispatch(Dismiss, cx),
@@ -74,11 +97,18 @@ impl Shell {
         let active = self.ws.active();
         let command = match key {
             "escape" if self.overlay.is_some() => Some(Dismiss),
-            "escape" if active.is_some() && self.ws.tabs[self.ws.current].zoom => Some(Zoom),
+            "escape"
+                if self.terminal().is_none()
+                    && active.is_some()
+                    && self.ws.tabs[self.ws.current].zoom =>
+            {
+                Some(Zoom)
+            }
             "," if m.secondary(cx) => Some(Show(Settings)),
             "n" if shortcut && mac && m.shift => Some(Edit(Kind::Group, None)),
             "g" if shortcut && !mac => Some(Edit(Kind::Group, None)),
             "n" if shortcut => Some(Edit(Kind::Host, None)),
+            "o" if shortcut && m.shift => Some(Show(SshHosts)),
             "i" if shortcut && m.shift => Some(Show(Diagnostics)),
             "l" if shortcut && m.shift => Some(Show(Credentials)),
             "e" if shortcut && mac => self.edit_selected(),
@@ -95,7 +125,7 @@ impl Shell {
             "enter" if shortcut && m.shift => Some(Zoom),
             "left" | "right" if m.alt => Some(NextPane(key == "left")),
             "tab" if m.control => Some(NextTab(m.shift)),
-            "l" if m.control && self.overlay.is_none() => Some(Clear),
+            "l" if m.control && self.terminal().is_none() && self.overlay.is_none() => Some(Clear),
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if m.secondary(cx) => {
                 Some(Select(key.parse::<usize>().unwrap() - 1))
             }
@@ -103,7 +133,10 @@ impl Shell {
         };
         if let Some(cmd) = command {
             self.dispatch(cmd, cx);
-        } else if self.overlay == Some(Settings) || self.marked.is_some() {
+        } else if (self.overlay.is_none() && self.terminal().is_some())
+            || self.overlay == Some(Settings)
+            || self.marked.is_some()
+        {
             return;
         } else if shortcut && key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
@@ -130,6 +163,8 @@ impl Shell {
             if self.overlay.is_some() {
                 if let Some(choice) = self.choices().get(self.choice) {
                     let action = match choice.cmd {
+                        Show(Review(host, _)) if m.alt => Show(Review(host, Some(Axis::Down))),
+                        Show(Review(host, _)) if m.shift => Show(Review(host, Some(Axis::Right))),
                         Visit(host) | Open(host) if m.alt => SplitHost(host, Axis::Down),
                         Visit(host) | Open(host) if m.shift => SplitHost(host, Axis::Right),
                         cmd => cmd,

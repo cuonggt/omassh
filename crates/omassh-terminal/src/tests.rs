@@ -1,0 +1,135 @@
+use crate::{
+    Rgb, Theme,
+    vt::{self, Vt},
+};
+
+fn theme() -> Theme {
+    Theme {
+        fg: Rgb::hex(0xe0e0e0),
+        bg: Rgb::hex(0x16181f),
+        cursor: Rgb::hex(0xffffff),
+        selection_bg: Rgb::hex(0x444466),
+        palette16: [Rgb::hex(0xf14e50); 16],
+    }
+}
+fn vt() -> Vt {
+    Vt::new(100, 30, theme())
+}
+fn key(vt: &mut Vt, name: &str) -> Vec<u8> {
+    let (k, shifted, unshifted) = vt::map_key(name).expect("a key libghostty knows");
+    vt.encode_key(
+        k,
+        vt::mods(shifted, false, false, false),
+        0,
+        None,
+        unshifted,
+    )
+}
+
+fn ctrl(vt: &mut Vt, name: &str) -> Vec<u8> {
+    let (k, _, unshifted) = vt::map_key(name).expect("a key libghostty knows");
+    vt.encode_key(k, vt::mods(false, true, false, false), 0, None, unshifted)
+}
+
+#[test]
+fn colours_written_by_a_program_come_back_in_the_frame() {
+    let mut vt = vt();
+    vt.write(b"plain \x1b[31mred\x1b[0m \x1b[1;38;2;1;2;3mtrue\x1b[0m");
+    let frame = vt.frame();
+    let row = &frame.rows[0];
+    assert_eq!(frame.text().lines().next(), Some("plain red true"));
+    assert_eq!(row[6].fg, theme().palette16[1], "SGR 31 is the theme's red");
+    assert_eq!(
+        row[10].fg,
+        vt::Rgb(1, 2, 3),
+        "24-bit colour survives as written"
+    );
+    assert!(row[10].bold);
+    assert_eq!(row[0].fg, theme().fg);
+}
+
+#[test]
+fn control_keys_and_arrows_follow_the_programs_cursor_key_mode() {
+    let mut vt = vt();
+    assert_eq!(ctrl(&mut vt, "c"), b"\x03");
+    assert_eq!(key(&mut vt, "enter"), b"\r");
+    assert_eq!(key(&mut vt, "backspace"), b"\x7f");
+    assert_eq!(key(&mut vt, "up"), b"\x1b[A");
+    // DECCKM, as vim and less set it: arrows switch to SS3.
+    vt.write(b"\x1b[?1h");
+    assert_eq!(key(&mut vt, "up"), b"\x1bOA");
+}
+
+#[test]
+fn a_paste_is_bracketed_only_when_the_program_asked_and_cannot_close_the_bracket_itself() {
+    let mut vt = vt();
+    assert_eq!(vt.paste_bytes("a\nb"), b"a\rb");
+    vt.write(b"\x1b[?2004h");
+    assert_eq!(vt.paste_bytes("a\nb"), b"\x1b[200~a\nb\x1b[201~");
+    assert_eq!(
+        vt.paste_bytes("x\x1b[201~abc"),
+        b"\x1b[200~x[201~abc\x1b[201~"
+    );
+}
+
+#[test]
+fn queries_from_the_program_get_answers_to_send_back() {
+    let mut vt = vt();
+    vt.write(b"\x1b[c"); // primary device attributes, which vim and tmux ask for
+    let replies = vt.take_replies();
+    assert!(replies.starts_with(b"\x1b[?"), "DA1 reply: {replies:?}");
+    vt.write(b"\x1b[6n"); // where is the cursor?
+    assert_eq!(vt.take_replies(), b"\x1b[1;1R");
+}
+
+#[test]
+fn mouse_reports_use_the_encoding_the_program_asked_for() {
+    let mut vt = vt();
+    let size = (100, 30, 8.0, 16.0);
+    use vt::keys::*;
+    assert!(!vt.mouse_tracking());
+    vt.write(b"\x1b[?1000h\x1b[?1006h");
+    assert!(vt.mouse_tracking());
+    // Column 3, row 2 (1-based 4;3), SGR encoding.
+    let press = vt.encode_mouse(
+        GHOSTTY_MOUSE_ACTION_PRESS,
+        Some(GHOSTTY_MOUSE_BUTTON_LEFT),
+        0,
+        (3.0 * 8.0 + 2.0, 2.0 * 16.0 + 4.0),
+        size,
+        false,
+    );
+    assert_eq!(press, b"\x1b[<0;4;3M");
+    let release = vt.encode_mouse(
+        GHOSTTY_MOUSE_ACTION_RELEASE,
+        Some(GHOSTTY_MOUSE_BUTTON_LEFT),
+        0,
+        (3.0 * 8.0 + 2.0, 2.0 * 16.0 + 4.0),
+        size,
+        false,
+    );
+    assert_eq!(release, b"\x1b[<0;4;3m");
+}
+
+#[test]
+fn a_full_screen_program_restores_the_original_grid() {
+    let mut vt = vt();
+    vt.write("a界ấ".as_bytes());
+    vt.write(b"\x1b[?1049h\x1b[Htemporary");
+    assert!(vt.alt_screen());
+    assert!(vt.frame().text().contains("temporary"));
+    vt.write(b"\x1b[?1049l");
+    assert!(!vt.alt_screen());
+    let screen = vt.frame().text();
+    assert!(
+        screen.contains("a界ấ") && !screen.contains("temporary"),
+        "{screen:?}"
+    );
+}
+
+#[test]
+fn clipboard_requests_have_no_local_handler() {
+    let mut vt = vt();
+    vt.write(b"\x1b]52;c;aGVsbG8=\x07\x1b]52;c;?\x07");
+    assert!(vt.take_replies().is_empty());
+}

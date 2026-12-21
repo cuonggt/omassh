@@ -1,0 +1,4 @@
+# libghostty-vt at the pinned commit needs Zig 0.16 exactly; hack/desktop-deps.sh
+# puts it in .tools/ rather than on the system, behind a stable link.
+[env]
+ZIG = { value = ".tools/zig/zig", relative = true }

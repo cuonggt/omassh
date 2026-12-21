@@ -1,0 +1,107 @@
+//go:build darwin || linux
+
+// A short-lived loopback server for the opt-in GPUI test. Run only in a
+// new private directory. It accepts the freshly generated client key and
+// an interactive PTY request, never a password, command or forward.
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	"github.com/creack/pty"
+	ssh "github.com/gliderlabs/ssh"
+	gossh "golang.org/x/crypto/ssh"
+)
+
+func check(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func shell(s ssh.Session) {
+	request, windows, ok := s.Pty()
+	if !ok || s.RawCommand() != "" {
+		s.Exit(1)
+		return
+	}
+	ctx, cancel := context.WithCancel(s.Context())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-i")
+	cmd.Env = []string{"TERM=" + request.Term, "HOME=" + os.Getenv("PWD"), "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "PS1=omassh $ ", "LANG=en_US.UTF-8"}
+	size := func(w ssh.Window) *pty.Winsize { return &pty.Winsize{Cols: uint16(w.Width), Rows: uint16(w.Height)} }
+	tty, err := pty.StartWithSize(cmd, size(request.Window))
+	if err != nil {
+		s.Exit(1)
+		return
+	}
+	defer tty.Close()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case w, ok := <-windows:
+				if !ok {
+					return
+				}
+				_ = pty.Setsize(tty, size(w))
+			}
+		}
+	}()
+	go func() { _, _ = io.Copy(tty, s); cancel() }()
+	_, _ = io.Copy(s, tty)
+	_ = cmd.Wait()
+	_ = s.Exit(cmd.ProcessState.ExitCode())
+}
+
+func main() {
+	dir, err := os.Getwd()
+	check(err)
+	info, err := os.Stat(dir)
+	check(err)
+	entries, err := os.ReadDir(dir)
+	check(err)
+	if info.Mode().Perm()&0077 != 0 || len(entries) != 0 {
+		log.Fatal("use a new private directory")
+	}
+	_, host, err := ed25519.GenerateKey(rand.Reader)
+	check(err)
+	signer, err := gossh.NewSignerFromKey(host)
+	check(err)
+	pub, client, err := ed25519.GenerateKey(rand.Reader)
+	check(err)
+	allow, err := gossh.NewPublicKey(pub)
+	check(err)
+	block, err := gossh.MarshalPrivateKey(client, "loopback")
+	check(err)
+	check(os.WriteFile("test-key", pem.EncodeToMemory(block), 0600))
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	check(err)
+	port := listener.Addr().(*net.TCPAddr).Port
+	pinned := fmt.Sprintf("[127.0.0.1]:%d %s", port, gossh.MarshalAuthorizedKey(signer.PublicKey()))
+	check(os.WriteFile("known_hosts", []byte(pinned), 0600))
+	config := fmt.Sprintf("Host *\n UserKnownHostsFile %q\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking yes\n UpdateHostKeys no\n BatchMode yes\n IdentityAgent none\n", filepath.Join(dir, "known_hosts"))
+	check(os.WriteFile("ssh_config", []byte(config), 0600))
+	server := ssh.Server{
+		Handler:          shell,
+		MaxTimeout:       3 * time.Minute,
+		PublicKeyHandler: func(c ssh.Context, k ssh.PublicKey) bool { return c.User() == "tester" && ssh.KeysEqual(k, allow) },
+	}
+	server.AddHostKey(signer)
+	go func() { _, _ = io.Copy(io.Discard, os.Stdin); _ = server.Close() }()
+	time.AfterFunc(3*time.Minute, func() { _ = server.Close() })
+	fmt.Println(port)
+	_ = server.Serve(listener)
+}

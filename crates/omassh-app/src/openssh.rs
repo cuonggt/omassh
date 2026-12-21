@@ -306,3 +306,15 @@ fn version(bytes: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(unix, test))]
+pub fn isolated_report() -> Report {
+    future::block_on(
+        Environment {
+            path: Some("/usr/bin:/bin:/usr/sbin:/sbin".into()),
+            socket: None,
+            fallback: vec![],
+        }
+        .inspect(TIMEOUT),
+    )
+}

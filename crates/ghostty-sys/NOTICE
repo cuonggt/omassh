@@ -1,0 +1,11 @@
+This crate is taken from herdr-app (https://github.com/herdrdev/herdr-app),
+crates/ghostty-sys at commit 11ca88ff7f968cf7bb6503b9707893ebb7b53bef,
+Copyright the Herdr authors, licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0).
+
+Changes: the Ghostty source is read from ../../.tools/ghostty of the Omassh workspace
+rather than herdr-app's submodule, and the manifest names its own edition
+and license instead of inheriting herdr-app's workspace values.
+
+libghostty-vt itself is part of Ghostty (https://github.com/ghostty-org/ghostty),
+MIT licensed.

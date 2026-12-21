@@ -206,6 +206,25 @@ impl Workspace {
             .insert(self.serial, Session::new(host, self.catalog.connect(host)));
         self.serial
     }
+    pub fn open_ssh(
+        &mut self,
+        host: Id,
+        connection: crate::catalog::Connection,
+        axis: Option<Axis>,
+    ) -> Id {
+        self.serial += 1;
+        let id = self.serial;
+        self.sessions.insert(id, Session::empty(host, connection));
+        if let Some(axis) = axis
+            && !self.tabs.is_empty()
+        {
+            self.place_split(id, axis);
+        } else {
+            self.focus(id);
+        }
+        id
+    }
+
     pub fn open(&mut self, host: usize) {
         let id = self.allocate(host);
         self.focus(id)
@@ -248,6 +267,9 @@ impl Workspace {
             return;
         }
         let next = self.allocate(host);
+        self.place_split(next, axis);
+    }
+    fn place_split(&mut self, next: Id, axis: Axis) {
         let tab = &mut self.tabs[self.current];
         assert!(tab.layout.split(tab.focus, next, axis));
         tab.focus = next;
