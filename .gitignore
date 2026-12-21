@@ -1,3 +1,5 @@
 /omassh
 /dist/
 .DS_Store
+
+/target/

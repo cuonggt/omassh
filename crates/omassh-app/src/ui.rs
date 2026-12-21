@@ -1,0 +1,1008 @@
+use super::*;
+use crate::{mock::Ink, theme::*, workspace::Layout};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+struct Tip(String, Colors);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(rgb(self.1.raised))
+            .text_color(rgb(self.1.text))
+            .text_size(px(12.))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(self.1.line))
+            .shadow_md()
+            .child(self.0.clone())
+    }
+}
+
+const TOP: f32 = 46.;
+const FOOT: f32 = 31.;
+#[derive(Clone, Copy)]
+struct Rect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+impl Rect {
+    fn element(self) -> Div {
+        div()
+            .absolute()
+            .left(px(self.x))
+            .top(px(self.y))
+            .w(px(self.w))
+            .h(px(self.h))
+    }
+}
+impl Shell {
+    fn button(
+        &self,
+        id: impl Into<ElementId>,
+        name: impl Into<String>,
+        cmd: Cmd,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let c = self.prefs.colors();
+        let name = name.into();
+        row()
+            .debug_selector(|| name.clone())
+            .id(id)
+            .role(Role::Button)
+            .aria_label(name)
+            .cursor_pointer()
+            .rounded(px(6.))
+            .hover(move |d| d.bg(rgb(c.hover)).text_color(rgb(c.text)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.dispatch(cmd, cx);
+            }))
+    }
+
+    fn tool(
+        &self,
+        id: impl Into<ElementId>,
+        name: &'static str,
+        icon_id: Icon,
+        cmd: Cmd,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let c = self.prefs.colors();
+        self.button(id, name, cmd, cx)
+            .size(px(26.))
+            .justify_center()
+            .text_color(rgb(c.muted))
+            .child(icon(icon_id).text_color(rgb(c.muted)))
+            .tooltip(move |_, cx| cx.new(|_| Tip(name.into(), c)).into())
+    }
+
+    fn drag_area(&self) -> Div {
+        spacer()
+            .h_full()
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |ev, w, _| {
+                if ev.click_count == 2 {
+                    w.titlebar_double_click()
+                } else {
+                    w.start_window_move()
+                }
+            })
+    }
+
+    fn titlebar(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+        let c = self.prefs.colors();
+        let pad = if cfg!(target_os = "macos") && !window.is_fullscreen() {
+            86.
+        } else {
+            12.
+        };
+        let mut left = row()
+            .w(px(if width > 0. { width } else { pad + 40. }))
+            .h_full()
+            .flex_none()
+            .pl(px(pad))
+            .pr(px(10.))
+            .child(self.drag_area())
+            .child(self.tool("toggle", "Toggle sidebar", Icon::Panel, Cmd::Sidebar, cx));
+        if width > 0. {
+            left = left.child(self.tool(
+                "search",
+                "Find host",
+                Icon::Search,
+                Cmd::Show(Overlay::Hosts),
+                cx,
+            ))
+        }
+        let mut bar = row()
+            .h(px(TOP))
+            .w_full()
+            .pr(px(10.))
+            .gap(px(4.))
+            .child(left);
+        let mut tabs = row()
+            .id("tabs")
+            .min_w_0()
+            .h_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.tabs)
+            .gap(px(3.));
+        for (i, tab) in self.ws.tabs.iter().enumerate() {
+            let active = i == self.ws.current;
+            let ids = tab.layout.ids();
+            let name = HOSTS[self.ws.sessions[&ids[0]].host].name;
+            let label = if ids.len() == 1 {
+                name.into()
+            } else {
+                format!("{} +{}", name, ids.len() - 1)
+            };
+            let item = self
+                .button(("tab", i), label.clone(), Cmd::Select(i), cx)
+                .flex_none()
+                .h(px(36.))
+                .mt(px(10.))
+                .rounded_b_none()
+                .px(px(10.))
+                .gap(px(9.))
+                .text_size(px(13.))
+                .text_color(rgb(if active { c.text } else { c.muted }))
+                .when(active, |d| {
+                    d.bg(rgb(c.base)).font_weight(FontWeight::MEDIUM)
+                })
+                .child(dot(c.green))
+                .child(label)
+                .child(
+                    self.tool(
+                        ("close-tab", i),
+                        "Detach tab",
+                        Icon::Close,
+                        Cmd::CloseTab(i),
+                        cx,
+                    )
+                    .size(px(19.)),
+                );
+            tabs = tabs.child(item);
+        }
+        bar = bar
+            .child(tabs)
+            .child(self.tool(
+                "plus",
+                "New session",
+                Icon::Plus,
+                Cmd::Show(Overlay::New),
+                cx,
+            ))
+            .child(self.drag_area().min_w(px(16.)))
+            .child(self.tool(
+                "commands",
+                "Command palette",
+                Icon::Palette,
+                Cmd::Show(Overlay::Commands),
+                cx,
+            ))
+            .child(self.tool(
+                "settings",
+                "Settings",
+                Icon::Settings,
+                Cmd::Show(Overlay::Settings),
+                cx,
+            ));
+        if cfg!(target_os = "windows") {
+            for (n, ic, area) in [
+                ("Minimize", Icon::Minus, WindowControlArea::Min),
+                ("Maximize", Icon::Square, WindowControlArea::Max),
+                ("Close window", Icon::Close, WindowControlArea::Close),
+            ] {
+                bar = bar.child(
+                    row()
+                        .id(n)
+                        .role(Role::Button)
+                        .aria_label(n)
+                        .window_control_area(area)
+                        .w(px(36.))
+                        .h_full()
+                        .justify_center()
+                        .hover(move |s| s.bg(rgb(c.hover)))
+                        .child(icon(ic).text_color(rgb(c.muted)))
+                        .on_click(move |_, w, _| match area {
+                            WindowControlArea::Min => w.minimize_window(),
+                            WindowControlArea::Max => w.zoom_window(),
+                            _ => w.remove_window(),
+                        }),
+                );
+            }
+        }
+        bar
+    }
+
+    fn heading(&self, name: &'static str, count: usize) -> Div {
+        let c = self.prefs.colors();
+        row()
+            .h(px(32.))
+            .px(px(10.))
+            .text_color(rgb(c.dim))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(11.))
+            .child(name)
+            .child(spacer())
+            .child(count.to_string())
+    }
+
+    fn sidebar(&self, b: Rect, cx: &mut Context<Self>) -> Div {
+        let c = self.prefs.colors();
+        let mut tree = col()
+            .id("host-tree")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(2.));
+        let mut previous = Vec::<&str>::new();
+        for (i, h) in HOSTS.iter().enumerate() {
+            let path = h.group.split(" / ").collect::<Vec<_>>();
+            let mut visible = true;
+            for (depth, title) in path.iter().enumerate() {
+                let group = if depth == 0 { *title } else { h.group };
+                let closed = self.ws.collapsed.contains(group);
+                if previous.get(..=depth) != path.get(..=depth) {
+                    tree = tree.child(
+                        self.button(format!("group-{group}"), group, Cmd::ToggleGroup(group), cx)
+                            .h(px(31.))
+                            .pl(px(6. + depth as f32 * 16.))
+                            .gap(px(6.))
+                            .flex_none()
+                            .text_color(rgb(c.muted))
+                            .child(
+                                icon(if closed { Icon::Right } else { Icon::Down }).size(px(13.)),
+                            )
+                            .child(icon(Icon::Folder).text_color(rgb(c.muted)))
+                            .child(*title),
+                    );
+                }
+                if closed {
+                    visible = false;
+                    break;
+                }
+            }
+            previous = path;
+            if !visible {
+                continue;
+            }
+            let current = self.ws.host() == Some(i);
+            let live = self.ws.sessions.values().any(|s| s.host == i);
+            let label = col().min_w_0().child(div().truncate().child(h.name)).when(
+                self.prefs.show_addresses,
+                |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(c.dim))
+                            .truncate()
+                            .child(h.addr),
+                    )
+                },
+            );
+            tree = tree.child(
+                self.button(("host", i), h.name, Cmd::Visit(i), cx)
+                    .h(px(if self.prefs.show_addresses { 46. } else { 32. }))
+                    .pl(px(27. + (previous.len() - 1) as f32 * 16.))
+                    .pr(px(12.))
+                    .gap(px(9.))
+                    .flex_none()
+                    .when(current, |d| {
+                        d.bg(rgb(c.selected))
+                            .text_color(rgb(c.blue))
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .child(icon(Icon::Server).text_color(rgb(if current { c.blue } else { c.dim })))
+                    .child(label)
+                    .child(spacer())
+                    .when(live, |d| d.child(dot(c.green))),
+            );
+        }
+        let mut live = col()
+            .id("sessions")
+            .max_h(px(b.h * 0.32))
+            .overflow_y_scroll()
+            .gap(px(2.));
+        for (&id, s) in &self.ws.sessions {
+            let h = &HOSTS[s.host];
+            let active = self.ws.active() == Some(id);
+            let detached = self.ws.location(id).is_none();
+            live = live.child(
+                self.button(
+                    ("session", id),
+                    format!("Switch to {} session {id}", h.name),
+                    Cmd::Focus(id),
+                    cx,
+                )
+                .h(px(43.))
+                .flex_none()
+                .px(px(10.))
+                .gap(px(10.))
+                .when(active, |d| d.bg(rgb(c.hover)))
+                .child(icon(Icon::Term).text_color(rgb(if detached { c.amber } else { c.green })))
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(h.name))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(rgb(c.dim))
+                                .child(if detached {
+                                    "Detached".into()
+                                } else {
+                                    format!("{} · {}", h.user, s.path)
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(c.dim))
+                        .child(format!("#{id}")),
+                ),
+            );
+        }
+        b.element()
+            .flex()
+            .flex_col()
+            .px(px(9.))
+            .pb(px(6.))
+            .child(
+                self.button("find", "Find host or tag", Cmd::Show(Overlay::Hosts), cx)
+                    .h(px(33.))
+                    .flex_none()
+                    .mb(px(12.))
+                    .mt(px(4.))
+                    .gap(px(7.))
+                    .px(px(9.))
+                    .bg(rgb(c.base))
+                    .text_color(rgb(c.dim))
+                    .text_size(px(12.))
+                    .child(icon(Icon::Search).size(px(14.)))
+                    .child(div().truncate().child("Find host or tag"))
+                    .child(spacer())
+                    .child(key(
+                        if cfg!(target_os = "macos") {
+                            "⌘ K"
+                        } else {
+                            "Ctrl ⇧ K"
+                        },
+                        c,
+                    )),
+            )
+            .child(self.heading("HOSTS", HOSTS.len()))
+            .child(tree)
+            .child(div().h(px(1.)).bg(rgb(c.line)).my(px(8.)))
+            .child(self.heading("SESSIONS", self.ws.sessions.len()))
+            .child(live)
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .w(px(5.))
+                    .h_full()
+                    .cursor_col_resize()
+                    .hover(move |d| d.bg(rgb(c.blue)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.drag = Some(Drag::Sidebar);
+                            cx.stop_propagation()
+                        }),
+                    ),
+            )
+    }
+    fn input_target(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, w, cx| {
+                w.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    fn pane(&self, id: Id, b: Rect, split: bool, zoom: bool, cx: &mut Context<Self>) -> Div {
+        let c = self.prefs.colors();
+        let s = &self.ws.sessions[&id];
+        let h = &HOSTS[s.host];
+        let active = self.ws.active() == Some(id);
+        let mut header = row()
+            .h(px(38.))
+            .px(px(10.))
+            .gap(px(5.))
+            .bg(rgb(c.raised))
+            .flex_none()
+            .child(icon(Icon::Term).text_color(rgb(if active { c.blue } else { c.dim })))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("{}@{}", h.user, h.name)),
+            )
+            .when(b.w > 410., |d| {
+                d.child(
+                    div()
+                        .ml(px(5.))
+                        .text_color(rgb(c.dim))
+                        .text_size(px(12.))
+                        .child(h.addr),
+                )
+            })
+            .child(spacer());
+        if b.w > 240. {
+            header = header
+                .child(self.tool(
+                    ("right", id),
+                    "Split right",
+                    Icon::SplitRight,
+                    Cmd::Split(Axis::Right),
+                    cx,
+                ))
+                .child(self.tool(
+                    ("down", id),
+                    "Split down",
+                    Icon::SplitDown,
+                    Cmd::Split(Axis::Down),
+                    cx,
+                ));
+        }
+        if split {
+            header = header.child(self.tool(
+                ("zoom", id),
+                "Zoom or restore pane",
+                if zoom { Icon::Restore } else { Icon::Zoom },
+                Cmd::Zoom,
+                cx,
+            ))
+        }
+        header = header.child(self.tool(
+            ("detach", id),
+            "Detach session",
+            Icon::Close,
+            Cmd::Detach(id),
+            cx,
+        ));
+        let font = self.prefs.font as f32;
+        let family = if cfg!(target_os = "macos") {
+            "Menlo"
+        } else if cfg!(windows) {
+            "Consolas"
+        } else {
+            "DejaVu Sans Mono"
+        };
+        let system = cx.text_system();
+        let cell = system
+            .em_advance(system.resolve_font(&gpui::font(family)), px(font))
+            .map(f32::from)
+            .unwrap_or(font * 0.62)
+            .max(1.);
+        let columns = (((b.w - 38.) / cell) as usize).max(1);
+        let scroll = &self.screens[&id];
+        if scroll.offset().y + scroll.max_offset().y <= px(1.) {
+            scroll.scroll_to_bottom();
+        }
+        let mut body = col()
+            .id(("screen", id))
+            .track_scroll(&self.screens[&id])
+            .overflow_y_scroll()
+            .overflow_x_scroll()
+            .flex_1()
+            .min_h_0()
+            .pt(px(14.))
+            .pb(px(18.))
+            .px(px(18.))
+            .font_family(family)
+            .text_size(px(font))
+            .line_height(px((font * 1.56).round()))
+            .whitespace_nowrap();
+        let mut prompt = s.prompt();
+        if active && self.overlay.is_none() {
+            prompt.push((Ink::Blue, "▎".into()))
+        }
+        for line in s.lines.iter().chain(std::iter::once(&prompt)) {
+            let mut value = String::new();
+            let mut spans = vec![];
+            let mut column = 0;
+            for (ink, segment) in line {
+                if segment.is_empty() {
+                    continue;
+                }
+                let start = value.len();
+                // Mock output reflows in terminal cells, even when a colored field
+                // crosses the edge of a pane or a grapheme spans several bytes.
+                for cluster in segment.graphemes(true) {
+                    let width = cluster.width();
+                    if column > 0 && column + width > columns {
+                        value.push('\n');
+                        column = 0;
+                    }
+                    value.push_str(cluster);
+                    column += width;
+                }
+                let color = match ink {
+                    Ink::Text => c.text,
+                    Ink::Dim => c.dim,
+                    Ink::Accent => c.accent,
+                    Ink::Blue => c.blue,
+                    Ink::Success => c.green,
+                    Ink::Warn => c.amber,
+                };
+                spans.push((
+                    start..value.len(),
+                    HighlightStyle {
+                        color: Some(rgb(color).into()),
+                        ..Default::default()
+                    },
+                ));
+            }
+            if value.is_empty() {
+                value.push(' ')
+            }
+            body = body.child(
+                div()
+                    .flex_none()
+                    .relative()
+                    .child(StyledText::new(value).with_highlights(spans)),
+            );
+        }
+        b.element()
+            .flex()
+            .flex_col()
+            .bg(rgb(c.base))
+            .rounded(px(9.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(if active && split { c.blue } else { c.base }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.ws.focus(id);
+                    cx.notify();
+                }),
+            )
+            .child(header)
+            .child(body)
+            .when(active && self.overlay.is_none(), |d| {
+                d.child(self.input_target(cx))
+            })
+    }
+    fn layout(&self, node: &Layout, b: Rect, root: &mut Vec<Div>, cx: &mut Context<Self>) {
+        match node {
+            Layout::Leaf(id) => root.push(self.pane(*id, b, true, false, cx)),
+            Layout::Pair {
+                key,
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let horizontal = *axis == Axis::Right;
+                let (span, origin) = if horizontal { (b.w, b.x) } else { (b.h, b.y) };
+                let span = span.max(8.);
+                let min = first.minimum(*axis) + 3.;
+                let max = span - second.minimum(*axis) - 3.;
+                let pos = (span * ratio).clamp(min, max.max(min)).round();
+                let (a, bar, z) = if horizontal {
+                    (
+                        Rect { w: pos - 3., ..b },
+                        Rect {
+                            x: b.x + pos - 3.,
+                            w: 6.,
+                            ..b
+                        },
+                        Rect {
+                            x: b.x + pos + 3.,
+                            w: b.w - pos - 3.,
+                            ..b
+                        },
+                    )
+                } else {
+                    (
+                        Rect { h: pos - 3., ..b },
+                        Rect {
+                            y: b.y + pos - 3.,
+                            h: 6.,
+                            ..b
+                        },
+                        Rect {
+                            y: b.y + pos + 3.,
+                            h: b.h - pos - 3.,
+                            ..b
+                        },
+                    )
+                };
+                self.layout(first, a, root, cx);
+                self.layout(second, z, root, cx);
+                let drag = Drag::Divider {
+                    key: *key,
+                    axis: *axis,
+                    origin,
+                    span,
+                };
+                let c = self.prefs.colors();
+                root.push(
+                    bar.element()
+                        .when(horizontal, |d| d.cursor_col_resize())
+                        .when(!horizontal, |d| d.cursor_row_resize())
+                        .hover(move |d| d.bg(rgb(c.blue)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.drag = Some(drag);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                );
+            }
+        }
+    }
+
+    fn settings(&self, cx: &mut Context<Self>) -> Div {
+        let c = self.prefs.colors();
+        let mut list = col().w(px(428.)).p(px(20.)).gap(px(10.)).child(
+            row()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(16.))
+                        .child("Settings"),
+                )
+                .child(spacer())
+                .child(self.tool("dismiss", "Close settings", Icon::Close, Cmd::Dismiss, cx)),
+        );
+        for (name, value, cmd, ic) in [
+            ("Appearance", self.prefs.light, Cmd::Theme, Icon::Sun),
+            ("Sidebar", self.prefs.sidebar, Cmd::Sidebar, Icon::Panel),
+            (
+                "Show addresses",
+                self.prefs.show_addresses,
+                Cmd::Addresses,
+                Icon::Server,
+            ),
+        ] {
+            let state = match (cmd, value) {
+                (Cmd::Theme, true) => "Light",
+                (Cmd::Theme, false) => "Dark",
+                (_, true) => "On",
+                _ => "Off",
+            };
+            list = list.child(
+                self.button(name, name, cmd, cx)
+                    .px(px(10.))
+                    .h(px(39.))
+                    .gap(px(10.))
+                    .bg(rgb(c.base))
+                    .child(icon(ic).text_color(rgb(c.muted)))
+                    .child(name)
+                    .child(spacer())
+                    .child(div().text_color(rgb(c.blue)).child(state)),
+            );
+        }
+        list.child(
+            row()
+                .gap(px(10.))
+                .px(px(10.))
+                .h(px(39.))
+                .child(icon(Icon::Term))
+                .child("Terminal font size")
+                .child(spacer())
+                .child(self.tool("smaller", "Smaller", Icon::Minus, Cmd::Size(-1), cx))
+                .child(format!("{} px", self.prefs.font))
+                .child(self.tool("larger", "Larger", Icon::Plus, Cmd::Size(1), cx)),
+        )
+        .child(
+            row()
+                .child(
+                    self.button("reset", "Restore defaults", Cmd::Reset, cx)
+                        .p_2()
+                        .text_color(rgb(c.blue))
+                        .child("Restore defaults"),
+                )
+                .child(spacer())
+                .child(
+                    self.button("done", "Done", Cmd::Dismiss, cx)
+                        .bg(rgb(c.selected))
+                        .px_3()
+                        .py_1()
+                        .child("Done"),
+                ),
+        )
+    }
+
+    fn modal(&self, overlay: Overlay, cx: &mut Context<Self>) -> Div {
+        let c = self.prefs.colors();
+        let mut base = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(42.))
+            .occlude()
+            .bg(rgba(0x06080f88))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.dispatch(Cmd::Dismiss, cx)),
+            );
+        let frame = div()
+            .rounded(px(13.))
+            .overflow_hidden()
+            .shadow_lg()
+            .border_1()
+            .border_color(rgb(c.line))
+            .bg(rgb(c.raised))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if overlay == Overlay::Settings {
+            return base.child(frame.child(self.settings(cx)));
+        }
+        let (title, action) = match overlay {
+            Overlay::Commands => ("Search commands", "Run"),
+            Overlay::New => ("New session", "Open new"),
+            _ => ("Find host, address or tag", "Open"),
+        };
+        let choices = self.choices();
+        let mut body = col()
+            .id("picker")
+            .max_h(px(262.))
+            .overflow_y_scroll()
+            .track_scroll(&self.picker)
+            .gap(px(2.))
+            .p(px(6.));
+        if choices.is_empty() {
+            body = body.child(
+                div()
+                    .p_4()
+                    .text_color(rgb(c.dim))
+                    .child("No results. Try a shorter search."),
+            )
+        }
+        for (i, item) in choices.into_iter().enumerate() {
+            body = body.child(
+                self.button(("item", i), item.label.clone(), item.cmd, cx)
+                    .h(px(34.))
+                    .flex_none()
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .when(i == self.choice, |d| {
+                        d.bg(rgb(c.selected)).text_color(rgb(c.blue))
+                    })
+                    .child(icon(item.icon).text_color(rgb(c.blue)))
+                    .child(item.label)
+                    .child(spacer())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(c.muted))
+                            .child(item.hint),
+                    ),
+            );
+        }
+        let search = row()
+            .relative()
+            .px(px(18.))
+            .gap(px(10.))
+            .h(px(51.))
+            .border_b_1()
+            .border_color(rgb(c.line))
+            .child(icon(Icon::Search).text_color(rgb(c.blue)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(15.))
+                    .truncate()
+                    .text_color(rgb(if self.query.is_empty() { c.dim } else { c.text }))
+                    .child(if self.query.is_empty() {
+                        title.into()
+                    } else {
+                        format!("{}▏", self.query)
+                    }),
+            )
+            .child(key("Esc", c))
+            .child(self.input_target(cx));
+        base = base.child(
+            frame.child(
+                col().w(px(530.)).child(search).child(body).child(
+                    row()
+                        .h(px(34.))
+                        .px(px(14.))
+                        .border_t_1()
+                        .border_color(rgb(c.line))
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .text_color(rgb(c.dim))
+                        .child(if overlay == Overlay::Commands {
+                            title
+                        } else {
+                            "Shift ↵  Split right      Alt ↵  Split down"
+                        })
+                        .child(spacer())
+                        .child(key("↑ ↓", c))
+                        .child("Select")
+                        .child(key("↵", c))
+                        .child(action),
+                ),
+            ),
+        );
+        base
+    }
+}
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = window.viewport_size();
+        let w = f32::from(size.width);
+        let h = f32::from(size.height);
+        let sw = if self.prefs.sidebar {
+            self.prefs.width.min((w * 0.43).max(194.))
+        } else {
+            8.
+        };
+        let c = self.prefs.colors();
+        for &id in self.ws.sessions.keys() {
+            self.screens.entry(id).or_default();
+        }
+        let mut content = div()
+            .relative()
+            .size_full()
+            .bg(rgb(c.chrome))
+            .text_color(rgb(c.text))
+            .text_size(px(13.))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if !e.dragging() {
+                    return;
+                }
+                let x = f32::from(e.position.x);
+                let y = f32::from(e.position.y);
+                match this.drag {
+                    Some(Drag::Sidebar) => this.prefs.width = x.clamp(194., 420.),
+                    Some(Drag::Divider {
+                        key,
+                        axis,
+                        origin,
+                        span,
+                    }) => {
+                        if let Some(t) = this.ws.tabs.get_mut(this.ws.current) {
+                            let at = if axis == Axis::Right { x } else { y };
+                            t.layout.resize(key, (at - origin) / span);
+                        }
+                    }
+                    None => return,
+                }
+                cx.notify()
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if matches!(this.drag.take(), Some(Drag::Sidebar)) {
+                        this.save()
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.drag = None),
+            )
+            .child(self.titlebar(if self.prefs.sidebar { sw } else { 0. }, window, cx));
+        if self.prefs.sidebar {
+            content = content.child(self.sidebar(
+                Rect {
+                    x: 0.,
+                    y: TOP,
+                    w: sw,
+                    h: h - TOP - FOOT,
+                },
+                cx,
+            ));
+        }
+        let b = Rect {
+            x: sw,
+            y: TOP,
+            w: w - sw - 8.,
+            h: h - TOP - FOOT,
+        };
+        if let Some(t) = self.ws.tabs.get(self.ws.current) {
+            let split = matches!(t.layout, Layout::Pair { .. });
+            let fits = b.w >= t.layout.minimum(Axis::Right) && b.h >= t.layout.minimum(Axis::Down);
+            if t.zoom || !split || !fits {
+                content = content.child(self.pane(t.focus, b, split, t.zoom, cx))
+            } else {
+                let mut nodes = vec![];
+                self.layout(&t.layout, b, &mut nodes, cx);
+                content = content.children(nodes);
+            }
+        } else {
+            content = content.child(
+                b.element()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .bg(rgb(c.base))
+                    .rounded_lg()
+                    .child(icon(Icon::Term).size(px(36.)).text_color(rgb(c.blue)))
+                    .child(div().text_size(px(20.)).child("Omassh"))
+                    .child(
+                        div()
+                            .text_color(rgb(c.muted))
+                            .child("Open a host or resume a detached session."),
+                    )
+                    .child(
+                        self.button("empty", "Find host", Cmd::Show(Overlay::Hosts), cx)
+                            .px_4()
+                            .py_2()
+                            .bg(rgb(c.selected))
+                            .child("Find host"),
+                    ),
+            );
+        }
+        let mut footer = row()
+            .absolute()
+            .bottom_0()
+            .h(px(FOOT))
+            .w_full()
+            .px(px(12.))
+            .gap(px(8.))
+            .text_size(px(12.))
+            .text_color(rgb(c.dim))
+            .child(icon(Icon::Layers))
+            .child("Omassh")
+            .child(div().text_color(rgb(c.amber)).child("Demo"));
+        if let Some(msg) = &self.warning {
+            footer = footer.child(div().truncate().child(msg.clone()))
+        } else if let Some(i) = self.ws.host() {
+            footer = footer.child(div().ml(px(12.)).child(HOSTS[i].group))
+        }
+        footer = footer
+            .child(spacer())
+            .child(
+                self.button(
+                    "palette",
+                    "Command palette",
+                    Cmd::Show(Overlay::Commands),
+                    cx,
+                )
+                .px_2()
+                .gap_2()
+                .child("Commands")
+                .child(key(
+                    if cfg!(target_os = "macos") {
+                        "⇧ ⌘ P"
+                    } else {
+                        "Ctrl ⇧ P"
+                    },
+                    c,
+                )),
+            )
+            .child(self.tool(
+                "appearance",
+                "Switch theme",
+                if self.prefs.light {
+                    Icon::Sun
+                } else {
+                    Icon::Moon
+                },
+                Cmd::Theme,
+                cx,
+            ));
+        content = content.child(footer);
+        if let Some(o) = self.overlay {
+            content = content.child(self.modal(o, cx))
+        }
+        content
+    }
+}

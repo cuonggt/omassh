@@ -1,0 +1,211 @@
+use super::*;
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+impl Shell {
+    fn field(&mut self) -> Option<&mut String> {
+        match self.overlay {
+            Some(Overlay::Settings) => None,
+            Some(_) => Some(&mut self.query),
+            None => self.active_mut().map(|s| &mut s.input),
+        }
+    }
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        self.choice = 0;
+        self.picker.scroll_to_item(0);
+        if let Some(id) = self.ws.active()
+            && let Some(screen) = self.screens.get(&id)
+        {
+            screen.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+    pub fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use Cmd::*;
+        use Overlay::*;
+        let key = e.keystroke.key.as_str();
+        let m = e.keystroke.modifiers;
+        let mac = cfg!(target_os = "macos");
+        let shortcut = if mac {
+            m.platform
+        } else {
+            m.control && m.shift
+        };
+        let active = self.ws.active();
+        let command = match key {
+            "escape" if self.overlay.is_some() => Some(Dismiss),
+            "escape" if active.is_some() && self.ws.tabs[self.ws.current].zoom => Some(Zoom),
+            "," if m.secondary(cx) => Some(Show(Settings)),
+            "k" if shortcut => Some(Show(Hosts)),
+            "p" if shortcut && m.shift => Some(Show(Commands)),
+            "t" if shortcut => Some(Show(New)),
+            "b" if shortcut => Some(Sidebar),
+            "w" if shortcut && self.overlay.is_some() => Some(Dismiss),
+            "w" if shortcut => active.map(Detach),
+            "d" if shortcut && mac && m.shift => Some(Split(Axis::Down)),
+            "d" if shortcut => Some(Split(Axis::Right)),
+            "e" if shortcut && !mac => Some(Split(Axis::Down)),
+            "enter" if shortcut && m.shift => Some(Zoom),
+            "left" | "right" if m.alt => Some(NextPane(key == "left")),
+            "tab" if m.control => Some(NextTab(m.shift)),
+            "l" if m.control && self.overlay.is_none() => Some(Clear),
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if m.secondary(cx) => {
+                Some(Select(key.parse::<usize>().unwrap() - 1))
+            }
+            _ => None,
+        };
+        if let Some(cmd) = command {
+            self.dispatch(cmd, cx);
+        } else if self.overlay == Some(Settings) || self.marked.is_some() {
+            return;
+        } else if shortcut && key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                self.replace_text_in_range(None, &text, window, cx);
+            }
+        } else if key == "backspace" || (key == "u" && m.control) {
+            if let Some(field) = self.field() {
+                if m.secondary(cx) || key == "u" {
+                    field.clear()
+                } else if let Some((i, _)) = field.grapheme_indices(true).next_back() {
+                    field.truncate(i)
+                }
+            }
+            self.edited(cx);
+        } else if matches!(key, "up" | "down") {
+            if self.overlay.is_some() {
+                self.choice = workspace::wrap(self.choice, self.choices().len(), key == "up");
+                self.picker.scroll_to_item(self.choice);
+            } else if let Some(s) = self.active_mut() {
+                s.recall(key == "up");
+            }
+            cx.notify()
+        } else if key == "enter" {
+            if self.overlay.is_some() {
+                if let Some(choice) = self.choices().get(self.choice) {
+                    let action = match choice.cmd {
+                        Visit(host) | Open(host) if m.alt => SplitHost(host, Axis::Down),
+                        Visit(host) | Open(host) if m.shift => SplitHost(host, Axis::Right),
+                        cmd => cmd,
+                    };
+                    self.dispatch(action, cx)
+                }
+            } else if let Some(id) = active {
+                let s = self.ws.sessions.get_mut(&id).unwrap();
+                if s.input.trim() == "exit" {
+                    self.dispatch(End(id), cx)
+                } else {
+                    s.submit();
+                    self.edited(cx);
+                }
+            } else {
+                self.dispatch(Show(Hosts), cx)
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+    }
+}
+
+// IMEs address text by UTF-16 code unit. Never slice a Rust string using that offset.
+fn byte(text: &str, unit: usize) -> usize {
+    let mut len = 0;
+    for (index, c) in text.char_indices() {
+        if len >= unit {
+            return index;
+        }
+        len += c.len_utf16();
+    }
+    text.len()
+}
+fn range(text: &str, r: Range<usize>) -> Range<usize> {
+    byte(text, r.start)..byte(text, r.end)
+}
+impl EntityInputHandler for Shell {
+    fn text_for_range(
+        &mut self,
+        r: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let field = self.field()?;
+        Some(field[range(field, r)].into())
+    }
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self.field()?.encode_utf16().count();
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.clone()
+    }
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify()
+    }
+    fn replace_text_in_range(
+        &mut self,
+        r: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_and_mark_text_in_range(r, text, None, window, cx);
+        self.marked = None;
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        r: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let replace = r.or(self.marked.take());
+        let Some(field) = self.field() else { return };
+        let r = replace
+            .map(|r| range(field, r))
+            .unwrap_or(field.len()..field.len());
+        let insert: String = text.chars().filter(|c| !c.is_control()).take(256).collect();
+        if field.len() - r.len() + insert.len() > 1024 {
+            return;
+        }
+        let start = field[..r.start].encode_utf16().count();
+        field.replace_range(r, &insert);
+        self.marked = (!insert.is_empty()).then(|| start..start + insert.encode_utf16().count());
+        window.notify_text_input_changed(&self.focus);
+        self.edited(cx)
+    }
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        b: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(b)
+    }
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn a_composition_after_an_emoji_replaces_the_marked_text() {
+    let s = "🚀a";
+    assert_eq!(&s[range(s, 2..3)], "a");
+}

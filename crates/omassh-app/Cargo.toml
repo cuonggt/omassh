@@ -1,0 +1,22 @@
+[package]
+name = "omassh-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[features]
+capture = ["gpui/test-support", "gpui_platform/test-support"]
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }

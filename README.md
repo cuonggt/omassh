@@ -1,5 +1,9 @@
 # Omassh
 
+> **Desktop preview** · Run `cargo run --locked -p omassh-app` to explore the
+> new native GPUI workspace with simulated sessions. See the [desktop guide](docs/desktop.md)
+> for shortcuts and build instructions. The Go client is documented below.
+
 A keyboard-driven SSH client for the terminal — Termius's data model, lazygit's
 interaction model, running on top of real OpenSSH.
 
