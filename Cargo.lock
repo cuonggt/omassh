@@ -3770,11 +3770,15 @@ dependencies = [
 name = "omassh-app"
 version = "0.1.0"
 dependencies = [
+ "async-io",
+ "async-process",
  "dirs",
+ "futures-lite",
  "gpui-pre",
  "gpui-pre-platform",
  "serde",
  "serde_json",
+ "tempfile",
  "unicode-segmentation",
  "unicode-width",
 ]

@@ -620,3 +620,29 @@ fn an_invalid_jump_gets_scrolled_into_view_at_the_minimum_size(cx: &mut TestAppC
         assert_eq!(s.ws.catalog.connect(id).jump, "bastion");
     });
 }
+
+#[gpui::test]
+fn ssh_diagnostics_can_be_opened_without_typing_into_the_session(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.simulate_keystrokes("l s");
+    keys(cx, "cmd-shift-i", "ctrl-shift-i");
+    cx.simulate_keystrokes("a b c");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Diagnostics));
+        assert_eq!(s.ws.sessions[&1].input, "ls");
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "Show SSH status");
+    click(cx, "Done");
+    keys(cx, "cmd-shift-p", "ctrl-shift-p");
+    cx.simulate_keystrokes("o p e n s s h enter");
+    shell.read_with(cx, |s, _| assert_eq!(s.overlay, Some(Overlay::Diagnostics)));
+    cx.simulate_keystrokes("enter");
+    click(cx, "Settings");
+    click(cx, "OpenSSH diagnostics");
+    cx.simulate_keystrokes("escape");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Settings));
+        assert_eq!(s.ws.sessions[&1].input, "ls");
+    });
+}

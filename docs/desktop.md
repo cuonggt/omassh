@@ -3,9 +3,10 @@
 The desktop app is a native Rust and GPUI workspace with a simulated terminal.
 The **Demo** workspace starts with sample data. Host, group and credential
 changes last until you quit. Only display preferences persist. Use dummy
-values. The preview never runs a shell, connects to a host, opens SSH files,
-reads the Go database or contacts an agent or keychain. Typed commands stay
-in memory until the session ends or you quit.
+values. Omassh checks the local OpenSSH client and agent at launch. The demo
+does not connect to hosts, run typed commands, open private keys, access the
+keychain or read the Go database. Typed commands stay in memory until the
+session ends or you quit.
 
 ## Run it
 
@@ -21,6 +22,44 @@ librsvg for `rsvg-convert`, then run `./hack/desktop-macos.sh`. The script
 prints the path of the ad hoc signed app and leaves installation to you.
 This build has been exercised on Apple Silicon. Linux and Windows still need
 native verification.
+
+## Check OpenSSH
+
+Quit any running copy of Omassh. Open the built app in Finder or from the
+Dock, then press **Cmd+Shift+I**. You can also click the agent status in the
+footer or choose **OpenSSH diagnostics** in Settings or the command palette.
+
+1. Check the **SSH client** path and version. **Launch PATH** shows the
+   directories the desktop app received and highlights the selected one.
+   Scroll horizontally to see a long list. A terminal can have a different
+   PATH and a different agent.
+2. Check **SSH agent**. On macOS and Linux, **Set at launch** means the
+   app received `SSH_AUTH_SOCK`. **Reachable** means the agent responded.
+   An empty agent is reachable and has no keys loaded. A loaded identity
+   alone cannot establish that a particular host will accept it.
+3. After loading a key in that agent, press **Cmd+R** in the panel to check
+   again. If you change PATH or switch agent sockets, quit and relaunch from
+   the desktop. Escape returns to the workspace or Settings.
+
+On the Apple Silicon Mac used for the Finder check, the app received
+`/usr/bin:/bin:/usr/sbin:/sbin`. It selected `/usr/bin/ssh` (OpenSSH_10.5p1)
+and `/usr/bin/ssh-add`. The agent was reachable and empty. The values on
+your machine depend on your desktop session.
+
+### What runs locally
+
+Omassh searches absolute PATH entries in order, skips duplicates and tries
+standard installation directories if needed. On macOS these include
+`/usr/bin` and Homebrew locations. The first client that successfully
+reports an OpenSSH version with `ssh -V` wins. Omassh prefers `ssh-add`
+beside that client, then searches the remaining locations for the helper.
+It runs each executable directly without loading shell startup files.
+
+The read-only agent check runs `ssh-add -l`. If the socket is unset, Unix
+builds skip this step. Windows can use the default agent pipe. Each check
+runs in the background with a three-second timeout. The report omits the
+socket address, key fingerprints, comments and raw command output. The app
+neither changes the agent nor saves the report.
 
 ## Try the workspace
 
@@ -49,6 +88,8 @@ native verification.
 | Command palette | Cmd+Shift+P | Ctrl+Shift+P |
 | Toggle sidebar | Cmd+B | Ctrl+Shift+B |
 | Settings | Cmd+, | Ctrl+, |
+| OpenSSH diagnostics | Cmd+Shift+I | Ctrl+Shift+I |
+| Check again in diagnostics | Cmd+R | Ctrl+R |
 | Switch tab | Cmd+1…9 | Ctrl+1…9 |
 | Next or previous tab | Ctrl+Tab or Ctrl+Shift+Tab | Ctrl+Tab or Ctrl+Shift+Tab |
 | Split current host right | Cmd+D | Ctrl+Shift+D |
@@ -135,9 +176,18 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
 GPUI window tests exercise real input dispatch against sample data.
+The regular suite uses temporary executables for discovery. On macOS or
+Linux with OpenSSH in `/usr/bin`, run this opt-in test for a real agent.
+It starts a private agent, checks the empty state, adds a disposable key,
+checks the loaded state, then stops the agent and checks the stale socket.
+
+```sh
+cargo test --locked -p omassh-app a_disposable_agent -- --ignored
+```
+
 To capture a native frame on macOS, use a test build. The window exits
 after saving. Omit `OMASSH_SCENE` for the default session, or use
-`split`, `commands`, `settings`, `host`, `group`, `credential`, `password`,
+`split`, `commands`, `settings`, `diagnostics`, `host`, `group`, `credential`, `password`,
 `suggestions` or `errors`. Add `OMASSH_SMALL=1` for a 740 × 470 window.
 
 ```sh
@@ -150,5 +200,6 @@ keeps pane layout and session identity in `workspace.rs`, sample data and
 responses in `mock.rs`, and inheritance and routes in `catalog.rs`.
 `form.rs` builds and validates drafts. `editor.rs` renders the editors and
 handles their commands. Input, workspace rendering and preferences live in
-`input.rs`, `ui.rs` and `theme.rs`. Real terminal emulation, persistent background
-processes and SSH integration belong to later milestones.
+`input.rs`, `ui.rs` and `theme.rs`. Local discovery lives in `openssh.rs`
+and the status panel in `diagnostics.rs`. Real terminal emulation,
+persistent sessions and SSH connections belong to later milestones.

@@ -22,7 +22,7 @@ impl Shell {
                 }
                 Some(e.values.entry(e.focus).or_default())
             }
-            Some(Overlay::Settings) => None,
+            Some(Overlay::Settings | Overlay::Diagnostics) => None,
             Some(_) => Some(&mut self.query),
             None => self.active_mut().map(|s| &mut s.input),
         }
@@ -60,6 +60,17 @@ impl Shell {
             }
             return;
         }
+        if self.overlay == Some(Diagnostics) {
+            match key {
+                "escape" | "enter" => self.dispatch(Dismiss, cx),
+                "w" if shortcut => self.dispatch(Dismiss, cx),
+                "r" if m.secondary(cx) => self.dispatch(RefreshSsh, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         let active = self.ws.active();
         let command = match key {
             "escape" if self.overlay.is_some() => Some(Dismiss),
@@ -68,6 +79,7 @@ impl Shell {
             "n" if shortcut && mac && m.shift => Some(Edit(Kind::Group, None)),
             "g" if shortcut && !mac => Some(Edit(Kind::Group, None)),
             "n" if shortcut => Some(Edit(Kind::Host, None)),
+            "i" if shortcut && m.shift => Some(Show(Diagnostics)),
             "l" if shortcut && m.shift => Some(Show(Credentials)),
             "e" if shortcut && mac => self.edit_selected(),
             "h" if shortcut && !mac => self.edit_selected(),

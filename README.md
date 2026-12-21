@@ -1,9 +1,11 @@
 # Omassh
 
 > **Desktop preview** · Run `cargo run --locked -p omassh-app` to explore the
-> native GPUI workspace, edit sample hosts, groups and credentials, and try
-> simulated sessions. Edits reset on quit. See the [desktop guide](docs/desktop.md)
-> for shortcuts and build instructions. The Go client is documented below.
+> native GPUI workspace. [OpenSSH diagnostics](docs/desktop.md#check-openssh)
+> checks your local client and SSH agent at launch. Sessions are simulated
+> and edits to sample hosts, groups and credentials reset on quit. See the
+> [desktop guide](docs/desktop.md) for shortcuts and build instructions.
+> The Go client is documented below.
 
 A keyboard-driven SSH client for the terminal — Termius's data model, lazygit's
 interaction model, running on top of real OpenSSH.

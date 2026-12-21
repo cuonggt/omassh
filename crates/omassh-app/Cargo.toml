@@ -6,6 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-io = "2"
+async-process = "2"
+futures-lite = "2"
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 serde = { version = "1", features = ["derive"] }
@@ -18,5 +21,6 @@ unicode-width = "0.2"
 capture = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
+tempfile = "3"
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }

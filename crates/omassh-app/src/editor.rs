@@ -736,9 +736,7 @@ impl Shell {
             };
             let hint = match e.method {
                 Method::Key => "Only a path is needed. The demo never opens your private key.",
-                Method::Agent => {
-                    "The agent supplies the identity. The demo does not contact your agent."
-                }
+                Method::Agent => self.agent_hint(),
                 Method::Password => {
                     "Use dummy text. The demo only counts characters and never opens your keychain."
                 }

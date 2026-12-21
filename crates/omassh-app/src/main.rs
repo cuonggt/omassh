@@ -1,9 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod catalog;
+mod diagnostics;
 mod editor;
 mod form;
 mod input;
 mod mock;
+mod openssh;
 mod theme;
 mod ui;
 mod workspace;
@@ -24,11 +26,13 @@ enum Overlay {
     Commands,
     Credentials,
     Editor,
+    Diagnostics,
     Settings,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
     Show(Overlay),
+    RefreshSsh,
     Dismiss,
     ToggleGroup(Id),
     Edit(Kind, Option<Id>),
@@ -73,6 +77,8 @@ struct Choice {
 struct Shell {
     ws: Workspace,
     prefs: Settings,
+    ssh: Option<openssh::Report>,
+    ssh_task: Option<Task<()>>,
     path: Option<PathBuf>,
     warning: Option<String>,
     focus: FocusHandle,
@@ -109,6 +115,8 @@ impl Shell {
         };
         Self {
             ws: Workspace::example(),
+            ssh: None,
+            ssh_task: None,
             prefs,
             path,
             warning,
@@ -167,12 +175,19 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
+            RefreshSsh => {
+                self.overlay = Some(Overlay::Diagnostics);
+                self.check_ssh(cx);
+            }
             Show(o) => {
+                if o == Overlay::Diagnostics {
+                    self.return_to = previous.filter(|p| *p == Overlay::Settings);
+                }
                 self.overlay = Some(o);
                 self.picker.scroll_to_item(0);
             }
             Dismiss => {
-                if previous == Some(Overlay::Editor) {
+                if matches!(previous, Some(Overlay::Editor | Overlay::Diagnostics)) {
                     self.overlay = self.return_to.take();
                     self.picker.scroll_to_item(0);
                 }
@@ -302,6 +317,12 @@ impl Shell {
                 Show(Credentials),
             );
             add("New credential", "", I::Plus, Edit(Kind::Credential, None));
+            add(
+                "OpenSSH diagnostics",
+                key("⇧ ⌘ I", "Ctrl Shift I"),
+                I::Term,
+                Show(Diagnostics),
+            );
             add("Switch theme", "", I::Sun, Theme);
             add(
                 "Settings",
@@ -445,6 +466,7 @@ fn main() {
         let _handle = cx
             .open_window(options, |window, cx| cx.new(|cx| Shell::new(window, cx)))
             .expect("Could not open Omassh");
+        _handle.update(cx, |s, _, cx| s.check_ssh(cx)).unwrap();
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         if !capture {
             cx.activate(true);
@@ -455,6 +477,7 @@ fn main() {
                 .update(cx, |s, _, cx| {
                     s.path = None;
                     match std::env::var("OMASSH_SCENE").as_deref() {
+                        Ok("diagnostics") => s.dispatch(Cmd::Show(Overlay::Diagnostics), cx),
                         Ok("host") => s.dispatch(Cmd::Edit(Kind::Host, Some(0)), cx),
                         Ok("group") => {
                             s.dispatch(Cmd::Theme, cx);
@@ -493,14 +516,21 @@ fn main() {
                 })
                 .unwrap();
             cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(750))
-                    .await;
-                _handle
-                    .update(cx, |_, window, _| {
-                        window.render_to_image().unwrap().save(file).unwrap()
-                    })
-                    .unwrap();
+                // An unfocused launch can have a stale first frame. Wait for
+                // both local probes, then draw the final report explicitly.
+                for _ in 0..140 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    if _handle.read_with(cx, |s, _| s.ssh.is_some()).unwrap() {
+                        break;
+                    }
+                }
+                cx.update_window(_handle.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.render_to_image().unwrap().save(file).unwrap()
+                })
+                .unwrap();
                 cx.update(|cx| cx.quit());
             })
             .detach();

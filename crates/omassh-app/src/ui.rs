@@ -763,6 +763,23 @@ impl Shell {
             );
         }
         list.child(
+            self.button(
+                "ssh-info",
+                "OpenSSH diagnostics",
+                Cmd::Show(Overlay::Diagnostics),
+                cx,
+            )
+            .px(px(10.))
+            .h(px(39.))
+            .gap(px(10.))
+            .bg(rgb(c.base))
+            .child(icon(Icon::Term).text_color(rgb(c.muted)))
+            .child("OpenSSH diagnostics")
+            .child(spacer())
+            .child(div().text_color(rgb(c.blue)).child(self.client_label()))
+            .child(icon(Icon::Right).size(px(13.))),
+        )
+        .child(
             row()
                 .gap(px(10.))
                 .px(px(10.))
@@ -816,6 +833,12 @@ impl Shell {
             .border_color(rgb(c.line))
             .bg(rgb(c.raised))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if overlay == Overlay::Diagnostics {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.diagnostics(cx)));
+        }
         if overlay == Overlay::Settings {
             return base.child(frame.child(self.settings(cx)));
         }
@@ -1064,6 +1087,22 @@ impl Render for Shell {
         }
         footer = footer
             .child(spacer())
+            .child(
+                self.button(
+                    "ssh-status",
+                    "Show SSH status",
+                    Cmd::Show(Overlay::Diagnostics),
+                    cx,
+                )
+                .px(px(8.))
+                .gap(px(6.))
+                .child(
+                    icon(Icon::Key)
+                        .size(px(13.))
+                        .text_color(rgb(self.agent_color())),
+                )
+                .child(self.ssh_status()),
+            )
             .child(
                 self.button(
                     "palette",
