@@ -1,10 +1,11 @@
 # Omassh Desktop
 
 The desktop app is a native Rust and GPUI workspace with a simulated terminal.
-The **Demo** label means every host, session and response comes from sample
-data. It does not invoke a shell, connect to a host, read your SSH config or
-open the Go client's database. Do not paste secrets. Typed commands stay in
-the window's in-memory history until the session ends or you quit.
+The **Demo** workspace starts with sample data. Host, group and credential
+changes last until you quit. Only display preferences persist. Use dummy
+values. The preview never runs a shell, connects to a host, opens SSH files,
+reads the Go database or contacts an agent or keychain. Typed commands stay
+in memory until the session ends or you quit.
 
 ## Run it
 
@@ -31,7 +32,7 @@ native verification.
    Closing a tab detaches all its panes. The command `exit` ends only the
    focused mock session. Quitting the app clears every demo session.
 4. Click a group to fold or expand it. Select a host to focus an existing
-   session or create one. The **+** button always creates a new session.
+   session or create one. The **+** beside the tabs creates a new session.
    Search accepts fragments of names, addresses, groups, tags and usernames.
 5. Drag the right edge of the sidebar. Use the gear to change theme, terminal
    text size and address visibility. When a split cannot fit in the window,
@@ -39,6 +40,10 @@ native verification.
 
 | Action | macOS | Linux and Windows |
 |---|---|---|
+| New host | Cmd+N | Ctrl+Shift+N |
+| New group | Cmd+Shift+N | Ctrl+Shift+G |
+| Edit current host or selected search result | Cmd+E | Ctrl+Shift+H |
+| Credentials | Cmd+Shift+L | Ctrl+Shift+L |
 | Find host | Cmd+K | Ctrl+Shift+K |
 | New session | Cmd+T | Ctrl+Shift+T |
 | Command palette | Cmd+Shift+P | Ctrl+Shift+P |
@@ -58,6 +63,63 @@ right and Alt+Enter splits down (Option on macOS). Escape dismisses a picker
 or restores a zoomed pane. In the demo terminal Up and Down recall commands.
 The input line supports appending text, paste, Backspace and Ctrl+U to clear.
 
+## Edit connections
+
+The three buttons beside **Hosts** open credentials, create a group and
+create a host. Hover over a host or group and click its pencil to edit it.
+The command palette also lists each record by name. Try searching for
+`edit group US East`.
+
+1. Edit **web-01**. The preview shows that **Production** supplies the
+   **Prod deploy** credential. It supplies the username and private key.
+   **US East** supplies the jump host. Each arrow names the source of one
+   value. Dim inherited text is a hint and leaves the underlying field empty.
+2. Type a new username. Its source arrow disappears while the key and jump
+   host stay inherited. Clear the username to follow the group again.
+   The [inheritance rules](hosts.md#groups-and-inheritance) apply separately
+   to each setting. Only hosts have addresses and ports.
+3. Save the host. The tree and search update immediately. Open a **New
+   session** to try the changes. Existing and detached sessions retain their
+   original connection details.
+4. Create a host with a unique name and an address. Leave the port empty for
+   22. Choose a group or type a new name to create a top-level group on save.
+   Use the group editor to nest or move it. A jump can name an existing host
+   or a destination such as `ops@edge.example:2222`.
+
+### Form keys
+
+| Key | Action |
+|---|---|
+| Tab or Shift+Tab | Check the field and move forward or back |
+| Down or Up | Open suggestions for a group, credential, key path, jump or tags and move through them |
+| Space in the tag list | Toggle a tag. Enter finishes the selection |
+| Left or Right on authentication | Switch between private key, SSH agent and password |
+| Cmd+N or Ctrl+N in a credential field | Create a credential and return to the draft |
+| Enter | Apply a suggestion, confirm a deletion or save the form |
+| Cmd+S or Ctrl+S | Validate and save |
+| Escape | Close suggestions, back out of a confirmation or discard the draft |
+| Shift+Cmd+Backspace or Shift+Ctrl+Backspace | Review deletion of an existing record |
+
+Use the arrows, Home, End and Shift to select text. Standard select all,
+copy, cut and paste shortcuts work in regular fields. Ctrl+U clears the
+field. On save, Omassh highlights errors and selects the first invalid
+field. It checks duplicate names, addresses, ports from 1 to 65535,
+credential requirements, parent cycles and jump loops. Fix the highlighted
+value and save again. Failed saves leave the catalog unchanged.
+
+### Credentials and deletion
+
+A key credential requires a private key path. Suggestions come from the
+demo records. An agent or password credential requires a username. For a
+new password login, type **dummy text only**. The editor keeps only bullets,
+disables copy and cut for that field, and drops the bullets on close. Saving
+a credential inside a host or group draft saves the credential separately.
+Canceling the outer draft leaves that credential available in the demo.
+
+Deleting a credential clears its direct assignments. Deleting a group moves
+its direct hosts and subgroups up one level. To delete a host, first remove
+it from saved jump routes and end any of its demo sessions with `exit`.
+
 ## Preferences and tests
 
 The app saves appearance, font size, address visibility, sidebar visibility and
@@ -75,7 +137,8 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 GPUI window tests exercise real input dispatch against sample data.
 To capture a native frame on macOS, use a test build. The window exits
 after saving. Omit `OMASSH_SCENE` for the default session, or use
-`split`, `commands` or `settings`.
+`split`, `commands`, `settings`, `host`, `group`, `credential`, `password`,
+`suggestions` or `errors`. Add `OMASSH_SMALL=1` for a 740 × 470 window.
 
 ```sh
 OMASSH_APP_HOME="$(mktemp -d)" OMASSH_SCENE=split OMASSH_CAPTURE=/tmp/omassh-split.png \
@@ -84,6 +147,8 @@ OMASSH_APP_HOME="$(mktemp -d)" OMASSH_SCENE=split OMASSH_CAPTURE=/tmp/omassh-spl
 
 The layout takes inspiration from [Herdr](https://herdr.dev/). The code
 keeps pane layout and session identity in `workspace.rs`, sample data and
-responses in `mock.rs`, input in `input.rs`, and rendering and preferences
-in `ui.rs` and `theme.rs`. Real terminal emulation, persistent background
+responses in `mock.rs`, and inheritance and routes in `catalog.rs`.
+`form.rs` builds and validates drafts. `editor.rs` renders the editors and
+handles their commands. Input, workspace rendering and preferences live in
+`input.rs`, `ui.rs` and `theme.rs`. Real terminal emulation, persistent background
 processes and SSH integration belong to later milestones.

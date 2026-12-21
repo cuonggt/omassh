@@ -152,6 +152,13 @@ pub enum Icon {
     Detach,
     Square,
     Layers,
+    Key,
+    Edit,
+    NewFolder,
+    Route,
+    User,
+    Trash,
+    Check,
 }
 
 pub fn icon(kind: Icon) -> Svg {
@@ -181,6 +188,15 @@ pub fn icon(kind: Icon) -> Svg {
         Minus => "M5 12h14",
         Detach => "M14 4h6v6m-8 2 8-8M10 5H4v15h15v-6",
         Square => "M5 5h14v14H5z",
+        Key => "M21 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 12 3 21M6 18l2 2M9 15l2 2",
+        Edit => "M4 16 16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4",
+        NewFolder => "M3 6q0-2 2-2h5l3 3h6q2 0 2 2v9q0 2-2 2H5q-2 0-2-2zM9 13h6M12 10v6",
+        Route => {
+            "M5 5h11a4 4 0 0 1 0 8H8a3 3 0 0 0 0 6h11m-3-3 3 3-3 3M7 5a2 2 0 1 1-4 0 2 2 0 1 1 4 0"
+        }
+        User => "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2",
+        Trash => "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+        Check => "M4 12l5 5L20 6",
         Layers => "M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5",
     };
     svg().data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{d}"/></svg>"#).as_bytes()).size(px(16.)).flex_none().text_color(rgb(0x8894ac))

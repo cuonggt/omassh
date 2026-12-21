@@ -1,6 +1,9 @@
 //! A tab arranges session IDs. Removing a pane must never destroy a session.
 //! There is no window, socket or process in this model.
-use crate::mock::{Host, Session};
+use crate::{
+    catalog::{Catalog, Kind},
+    mock::{self, Session},
+};
 use std::collections::{BTreeMap, HashSet};
 
 pub type Id = usize;
@@ -128,21 +131,49 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     pub current: usize,
     pub sessions: BTreeMap<Id, Session>,
-    pub collapsed: HashSet<&'static str>,
+    pub collapsed: HashSet<Id>,
+    pub catalog: Catalog,
     serial: Id,
 }
 
 impl Workspace {
     pub fn example() -> Self {
-        let mut ws = Self::default();
+        let mut ws = Self {
+            catalog: mock::sample(),
+            ..Self::default()
+        };
         ws.collapsed
-            .extend(["Production / Europe", "Staging", "Personal"]);
+            .extend([mock::EUROPE, mock::STAGING, mock::PERSONAL]);
         for index in [0, 1, 2] {
             ws.open(index);
         }
         ws.current = 0;
         ws
     }
+    pub fn tree(&self) -> Vec<(Kind, Id, usize)> {
+        let mut rows = vec![];
+        let mut pending = vec![(None, 0)];
+        while let Some((parent, depth)) = pending.pop() {
+            if let Some(id) = parent {
+                rows.push((Kind::Group, id, depth - 1));
+                if self.collapsed.contains(&id) {
+                    continue;
+                }
+            }
+            for (&id, h) in &self.catalog.hosts {
+                if h.profile.group == parent {
+                    rows.push((Kind::Host, id, depth));
+                }
+            }
+            for (&id, g) in self.catalog.groups.iter().rev() {
+                if g.profile.group == parent {
+                    pending.push((Some(id), depth + 1));
+                }
+            }
+        }
+        rows
+    }
+
     pub fn active(&self) -> Option<Id> {
         self.tabs.get(self.current).map(|t| t.focus)
     }
@@ -171,7 +202,8 @@ impl Workspace {
     }
     fn allocate(&mut self, host: usize) -> Id {
         self.serial += 1;
-        self.sessions.insert(self.serial, Session::new(host));
+        self.sessions
+            .insert(self.serial, Session::new(host, self.catalog.connect(host)));
         self.serial
     }
     pub fn open(&mut self, host: usize) {
@@ -282,11 +314,17 @@ pub fn score(text: &str, query: &str) -> Option<usize> {
     Some(total)
 }
 
-pub fn matches(host: &Host, query: &str) -> Option<usize> {
+pub fn matches(data: &Catalog, id: Id, query: &str) -> Option<usize> {
+    let host = &data.hosts[&id];
+    let resolved = data.resolve(&host.profile);
     score(
         &format!(
             "{} {} {} {} {}",
-            host.name, host.addr, host.tags, host.group, host.user
+            host.name,
+            host.addr,
+            host.tags.join(" "),
+            data.path(host.profile.group),
+            resolved.user.text
         ),
         query,
     )
@@ -295,7 +333,7 @@ pub fn matches(host: &Host, query: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mock::HOSTS;
+
     #[test]
     fn detaching_one_leaf_keeps_its_siblings_and_its_history() {
         let mut w = Workspace::example();
@@ -344,11 +382,11 @@ mod tests {
     }
     #[test]
     fn fuzzy_search_covers_names_routes_and_tags() {
-        let h = &HOSTS[0];
+        let data = mock::sample();
         for q in ["wb1", "Web", "10.0", "api prod", "deploy"] {
-            assert!(matches(h, q).is_some(), "{q}")
+            assert!(matches(&data, 0, q).is_some(), "{q}")
         }
-        assert!(matches(h, "xyzzy").is_none());
+        assert!(matches(&data, 0, "xyzzy").is_none());
         assert!(score("web-01", "web") < score("worker-web", "web"));
     }
 }

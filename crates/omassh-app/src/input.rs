@@ -3,14 +3,36 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 impl Shell {
+    fn edit_selected(&self) -> Option<Cmd> {
+        if matches!(self.overlay, Some(Overlay::Hosts | Overlay::New)) {
+            match self.choices().get(self.choice)?.cmd {
+                Cmd::Visit(i) | Cmd::Open(i) => Some(Cmd::Edit(Kind::Host, Some(i))),
+                _ => None,
+            }
+        } else {
+            self.ws.host().map(|id| Cmd::Edit(Kind::Host, Some(id)))
+        }
+    }
     fn field(&mut self) -> Option<&mut String> {
         match self.overlay {
+            Some(Overlay::Editor) => {
+                let e = self.editor.as_mut()?;
+                if e.focus == Field::Method || e.deleting {
+                    return None;
+                }
+                Some(e.values.entry(e.focus).or_default())
+            }
             Some(Overlay::Settings) => None,
             Some(_) => Some(&mut self.query),
             None => self.active_mut().map(|s| &mut s.input),
         }
     }
     fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            self.revalidate();
+            cx.notify();
+            return;
+        }
         self.choice = 0;
         self.picker.scroll_to_item(0);
         if let Some(id) = self.ws.active()
@@ -31,11 +53,24 @@ impl Shell {
         } else {
             m.control && m.shift
         };
+        if self.editor.is_some() {
+            if self.editor_key(e, window, cx) {
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+            return;
+        }
         let active = self.ws.active();
         let command = match key {
             "escape" if self.overlay.is_some() => Some(Dismiss),
             "escape" if active.is_some() && self.ws.tabs[self.ws.current].zoom => Some(Zoom),
             "," if m.secondary(cx) => Some(Show(Settings)),
+            "n" if shortcut && mac && m.shift => Some(Edit(Kind::Group, None)),
+            "g" if shortcut && !mac => Some(Edit(Kind::Group, None)),
+            "n" if shortcut => Some(Edit(Kind::Host, None)),
+            "l" if shortcut && m.shift => Some(Show(Credentials)),
+            "e" if shortcut && mac => self.edit_selected(),
+            "h" if shortcut && !mac => self.edit_selected(),
             "k" if shortcut => Some(Show(Hosts)),
             "p" if shortcut && m.shift => Some(Show(Commands)),
             "t" if shortcut => Some(Show(New)),
@@ -139,6 +174,18 @@ impl EntityInputHandler for Shell {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if let Some(e) = &self.editor {
+            if e.focus == Field::Method || e.deleting {
+                return None;
+            }
+            let value = e.text(e.focus);
+            let range = e.selection.range();
+            return Some(UTF16Selection {
+                range: value[..range.start].encode_utf16().count()
+                    ..value[..range.end].encode_utf16().count(),
+                reversed: e.selection.anchor > e.selection.caret,
+            });
+        }
         let end = self.field()?.encode_utf16().count();
         Some(UTF16Selection {
             range: end..end,
@@ -166,11 +213,59 @@ impl EntityInputHandler for Shell {
         &mut self,
         r: Option<Range<usize>>,
         text: &str,
-        _: Option<Range<usize>>,
+        selected: Option<Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let replace = r.or(self.marked.take());
+        if let Some(e) = &mut self.editor {
+            if e.focus == Field::Method || e.deleting {
+                return;
+            }
+            let value = e.text(e.focus);
+            let r = replace
+                .map(|r| range(value, r))
+                .unwrap_or_else(|| e.selection.range());
+            let start = value[..r.start].encode_utf16().count();
+            let text = text.trim_end_matches(['\n', '\r']);
+            if text.contains(char::is_control) || text.contains("PRIVATE KEY-----") {
+                e.errors
+                    .insert(e.focus, "Paste a single line without key material.");
+                cx.notify();
+                return;
+            }
+            if value.len() - r.len()
+                + if e.focus == Field::Password {
+                    text.chars().count() * 3
+                } else {
+                    text.len()
+                }
+                > 2048
+            {
+                e.errors.insert(e.focus, "Use a shorter value.");
+                cx.notify();
+                return;
+            }
+            e.replace(r, text);
+            let units = if e.focus == Field::Password {
+                text.chars().count()
+            } else {
+                text.encode_utf16().count()
+            };
+            self.marked = (units > 0).then_some(start..start + units);
+            if let Some(selected) = selected {
+                let value = e.text(e.focus);
+                let r = range(
+                    value,
+                    start + selected.start.min(units)..start + selected.end.min(units),
+                );
+                e.selection.anchor = r.start;
+                e.selection.caret = r.end;
+            }
+            window.notify_text_input_changed(&self.focus);
+            self.edited(cx);
+            return;
+        }
         let Some(field) = self.field() else { return };
         let r = replace
             .map(|r| range(field, r))
@@ -187,20 +282,32 @@ impl EntityInputHandler for Shell {
     }
     fn bounds_for_range(
         &mut self,
-        _: Range<usize>,
+        r: Range<usize>,
         b: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if let Some(e) = &self.editor
+            && let Some((bounds, line)) = self.field_layouts.get(&e.focus)
+            && line.text.as_ref() == e.text(e.focus)
+        {
+            let span = range(&line.text, r);
+            return Some(Bounds::from_corners(
+                point(bounds.left() + line.x_for_index(span.start), bounds.top()),
+                point(bounds.left() + line.x_for_index(span.end), bounds.bottom()),
+            ));
+        }
         Some(b)
     }
     fn character_index_for_point(
         &mut self,
-        _: Point<Pixels>,
+        pos: Point<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        None
+        let e = self.editor.as_ref()?;
+        let index = self.field_index(e.focus, pos.x);
+        Some(e.text(e.focus)[..index].encode_utf16().count())
     }
 }
 #[cfg(test)]

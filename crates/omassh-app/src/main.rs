@@ -1,11 +1,16 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod catalog;
+mod editor;
+mod form;
 mod input;
 mod mock;
 mod theme;
 mod ui;
 mod workspace;
+use catalog::Kind;
+use editor::FormAction;
+use form::{Editor, Field};
 use gpui::{prelude::*, *};
-use mock::HOSTS;
 use std::{collections::HashMap, path::PathBuf};
 use theme::{Icon, Settings};
 use workspace::{Axis, Id, Workspace};
@@ -17,13 +22,17 @@ enum Overlay {
     Hosts,
     New,
     Commands,
+    Credentials,
+    Editor,
     Settings,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
     Show(Overlay),
     Dismiss,
-    ToggleGroup(&'static str),
+    ToggleGroup(Id),
+    Edit(Kind, Option<Id>),
+    Form(FormAction),
     Visit(usize),
     Open(usize),
     Focus(Id),
@@ -45,6 +54,7 @@ enum Cmd {
 }
 #[derive(Clone, Copy)]
 enum Drag {
+    SelectText(Field),
     Sidebar,
     Divider {
         key: Id,
@@ -67,6 +77,12 @@ struct Shell {
     warning: Option<String>,
     focus: FocusHandle,
     overlay: Option<Overlay>,
+    editor: Option<Editor>,
+    parent_editor: Option<Editor>,
+    return_to: Option<Overlay>,
+    tree_scroll: ScrollHandle,
+    form_scroll: ScrollHandle,
+    field_layouts: HashMap<Field, (Bounds<Pixels>, ShapedLine)>,
     query: String,
     choice: usize,
     drag: Option<Drag>,
@@ -98,6 +114,12 @@ impl Shell {
             warning,
             focus,
             overlay: None,
+            editor: None,
+            parent_editor: None,
+            return_to: None,
+            tree_scroll: ScrollHandle::new(),
+            form_scroll: ScrollHandle::new(),
+            field_layouts: HashMap::new(),
             query: String::new(),
             choice: 0,
             tabs: ScrollHandle::new(),
@@ -119,6 +141,25 @@ impl Shell {
     }
     fn dispatch(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
         use Cmd::*;
+        if let Form(action) = cmd {
+            self.form_action(action, cx);
+            return;
+        }
+        if cmd == Dismiss
+            && let Some(mut parent) = self.parent_editor.take()
+        {
+            parent.focus_on(Field::Credential);
+            self.editor = Some(parent);
+            self.marked = None;
+            self.field_layouts.clear();
+            self.revalidate();
+            self.scroll_field();
+            cx.notify();
+            return;
+        }
+        let previous = self.overlay;
+        self.editor = None;
+        self.field_layouts.clear();
         let settings = self.overlay == Some(Overlay::Settings);
         self.overlay = None;
         self.query.clear();
@@ -130,9 +171,21 @@ impl Shell {
                 self.overlay = Some(o);
                 self.picker.scroll_to_item(0);
             }
-            Dismiss => {}
+            Dismiss => {
+                if previous == Some(Overlay::Editor) {
+                    self.overlay = self.return_to.take();
+                    self.picker.scroll_to_item(0);
+                }
+            }
+            Form(_) => unreachable!(),
+            Edit(kind, id) => {
+                self.return_to = previous.filter(|o| *o == Overlay::Credentials);
+                self.editor = Some(Editor::new(&self.ws.catalog, kind, id));
+                self.overlay = Some(Overlay::Editor);
+                self.form_scroll.scroll_to_item(0);
+            }
             ToggleGroup(g) => {
-                if !self.ws.collapsed.remove(g) {
+                if !self.ws.collapsed.remove(&g) {
                     self.ws.collapsed.insert(g);
                 }
             }
@@ -194,7 +247,22 @@ impl Shell {
                 ));
             }
         };
-        if self.overlay == Some(Commands) {
+        let data = &self.ws.catalog;
+        if self.overlay == Some(Credentials) {
+            for (&id, cred) in &data.credentials {
+                add(
+                    &cred.name,
+                    &if cred.user.is_empty() {
+                        cred.method.label().to_owned()
+                    } else {
+                        format!("{}   ·   {}", cred.method.label(), cred.user)
+                    },
+                    I::Key,
+                    Edit(Kind::Credential, Some(id)),
+                );
+            }
+            add("New credential", "", I::Plus, Edit(Kind::Credential, None));
+        } else if self.overlay == Some(Commands) {
             let mac = cfg!(target_os = "macos");
             let key = |a: &'static str, b: &'static str| if mac { a } else { b };
             add(
@@ -215,6 +283,25 @@ impl Shell {
                 I::Panel,
                 Sidebar,
             );
+            add(
+                "New host",
+                key("⌘ N", "Ctrl Shift N"),
+                I::Server,
+                Edit(Kind::Host, None),
+            );
+            add(
+                "New group",
+                key("⇧ ⌘ N", "Ctrl Shift G"),
+                I::Folder,
+                Edit(Kind::Group, None),
+            );
+            add(
+                "Credentials",
+                key("⇧ ⌘ L", "Ctrl Shift L"),
+                I::Key,
+                Show(Credentials),
+            );
+            add("New credential", "", I::Plus, Edit(Kind::Credential, None));
             add("Switch theme", "", I::Sun, Theme);
             add(
                 "Settings",
@@ -253,22 +340,55 @@ impl Shell {
                 );
                 add("End mock session", "exit", I::Close, End(id));
             }
+            for (&id, h) in &data.hosts {
+                let shortcut = if self.ws.host() == Some(id) {
+                    key("⌘ E", "Ctrl Shift H")
+                } else {
+                    ""
+                };
+                add(
+                    &format!("Edit host  {}", h.name),
+                    shortcut,
+                    I::Server,
+                    Edit(Kind::Host, Some(id)),
+                );
+            }
+            for (&id, g) in &data.groups {
+                add(
+                    &format!("Edit group  {}", g.name),
+                    &data.path(g.profile.group),
+                    I::Folder,
+                    Edit(Kind::Group, Some(id)),
+                );
+            }
+            for (&id, c) in &data.credentials {
+                add(
+                    &format!("Edit credential  {}", c.name),
+                    c.method.label(),
+                    I::Key,
+                    Edit(Kind::Credential, Some(id)),
+                );
+            }
             for (&id, s) in &self.ws.sessions {
                 add(
-                    &format!("Focus {}  #{}", HOSTS[s.host].name, id),
+                    &format!("Focus {}  #{}", s.connection.name, id),
                     "Session",
                     I::Term,
                     Focus(id),
                 );
             }
         } else {
-            for (i, h) in HOSTS.iter().enumerate() {
-                if let Some(score) = workspace::matches(h, &self.query) {
+            for (&i, h) in &data.hosts {
+                if let Some(score) = workspace::matches(data, i, &self.query) {
                     list.push((
                         score,
                         Choice {
-                            label: h.name.into(),
-                            hint: format!("{}   ·   {}", h.group, h.addr),
+                            label: h.name.clone(),
+                            hint: if h.profile.group.is_some() {
+                                format!("{}   ·   {}", data.path(h.profile.group), h.addr)
+                            } else {
+                                h.addr.clone()
+                            },
                             icon: I::Server,
                             cmd: if self.overlay == Some(New) {
                                 Open(i)
@@ -298,7 +418,16 @@ fn main() {
         )]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu::new("Omassh").items([MenuItem::action("Quit Omassh", Quit)])]);
-        let bounds = Bounds::centered(None, size(px(1190.), px(758.)), cx);
+        let small = cfg!(feature = "capture") && std::env::var_os("OMASSH_SMALL").is_some();
+        let bounds = Bounds::centered(
+            None,
+            if small {
+                size(px(740.), px(470.))
+            } else {
+                size(px(1190.), px(758.))
+            },
+            cx,
+        );
         let capture = cfg!(feature = "capture") && std::env::var_os("OMASSH_CAPTURE").is_some();
         let options = WindowOptions {
             focus: !capture,
@@ -326,6 +455,31 @@ fn main() {
                 .update(cx, |s, _, cx| {
                     s.path = None;
                     match std::env::var("OMASSH_SCENE").as_deref() {
+                        Ok("host") => s.dispatch(Cmd::Edit(Kind::Host, Some(0)), cx),
+                        Ok("group") => {
+                            s.dispatch(Cmd::Theme, cx);
+                            s.dispatch(Cmd::Edit(Kind::Group, Some(mock::EAST)), cx);
+                        }
+                        Ok("credential") => {
+                            s.dispatch(Cmd::Edit(Kind::Credential, Some(mock::DEPLOY)), cx)
+                        }
+                        Ok("password") => {
+                            s.dispatch(Cmd::Edit(Kind::Credential, None), cx);
+                            s.form_action(FormAction::Method(catalog::Method::Password), cx);
+                        }
+                        Ok("suggestions") => {
+                            s.dispatch(Cmd::Edit(Kind::Host, Some(0)), cx);
+                            s.form_action(FormAction::Toggle(Field::Tags), cx);
+                        }
+                        Ok("errors") => {
+                            s.dispatch(Cmd::Edit(Kind::Host, None), cx);
+                            s.editor
+                                .as_mut()
+                                .unwrap()
+                                .values
+                                .insert(Field::Port, "70000".into());
+                            s.form_action(FormAction::Save, cx);
+                        }
                         Ok("split") => {
                             s.dispatch(Cmd::SplitHost(1, Axis::Right), cx);
                         }

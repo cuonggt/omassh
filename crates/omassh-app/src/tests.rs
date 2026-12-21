@@ -148,3 +148,475 @@ fn desktop_preferences_round_trip_and_unreadable_data_is_reported() {
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+use crate::{
+    catalog::{Kind, Method},
+    form::{Editor, Field},
+    mock,
+};
+
+fn keys(cx: &mut VisualTestContext, mac: &str, other: &str) {
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    });
+}
+
+#[gpui::test]
+fn invalid_fields_get_focus_and_the_corrected_host_can_be_found_and_opened(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.simulate_keystrokes("l s");
+    keys(cx, "cmd-n", "ctrl-shift-n");
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.focus, Field::Name);
+        assert!(e.errors.contains_key(&Field::Address));
+    });
+    cx.simulate_keystrokes("c a c h e tab h o s t tab 7 0 0 0 0 tab");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.focus, Field::Group);
+        assert_eq!(e.errors.len(), 1);
+        assert!(e.errors.contains_key(&Field::Port));
+    });
+    cx.simulate_keystrokes("l a b tab down space enter enter");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.focus, Field::Port);
+        assert_eq!(e.selection.range(), 0..5);
+        assert_eq!(s.ws.catalog.groups.len(), 5);
+        assert_eq!(s.ws.sessions[&1].input, "ls");
+    });
+    cx.simulate_keystrokes("2 2 2 2");
+    keys(cx, "cmd-s", "ctrl-s");
+    shell.read_with(cx, |s, _| {
+        assert!(s.editor.is_none());
+        let data = &s.ws.catalog;
+        let id = data.named(Kind::Host, "cache").unwrap();
+        assert_eq!(data.hosts[&id].tags, ["api"]);
+        assert_eq!(data.path(data.hosts[&id].profile.group), "lab");
+    });
+    click(cx, "Find host or tag");
+    cx.simulate_keystrokes("c a c h e enter");
+    shell.read_with(cx, |s, _| {
+        let connection = &s.ws.sessions[&s.ws.active().unwrap()].connection;
+        assert_eq!(connection.addr, "host:2222");
+        assert_eq!(connection.name, "cache");
+    });
+}
+
+#[gpui::test]
+fn editing_a_group_updates_only_new_connections_and_escape_preserves_the_terminal(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.simulate_keystrokes("p w d");
+    click(cx, "Command palette");
+    cx.simulate_keystrokes("e d i t g r o u p u s enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.editor.as_ref().unwrap().id, Some(mock::EAST))
+    });
+    cx.simulate_keystrokes("tab tab tab a d m i n enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.ws.catalog.connect(0).user, "admin");
+        assert_eq!(s.ws.catalog.connect(1).user, "ops");
+        assert_eq!(s.ws.sessions[&1].connection.user, "deploy");
+    });
+    keys(cx, "cmd-e", "ctrl-shift-h");
+    cx.simulate_keystrokes("shift-tab down escape");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.focus, Field::Jump);
+        assert!(e.picker.is_none());
+    });
+    cx.simulate_keystrokes("b a d escape");
+    keys(cx, "cmd-d", "ctrl-shift-d");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.ws.sessions[&1].input, "pwd");
+        assert_eq!(s.ws.sessions[&4].connection.user, "admin");
+        assert_eq!(s.ws.sessions[&4].connection.jump, "edge-01");
+    });
+}
+
+#[gpui::test]
+fn credential_methods_change_fields_and_the_demo_keeps_only_password_bullets(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    click(cx, "Credentials");
+    click(cx, "New credential");
+    cx.simulate_keystrokes("t e a m tab right tab a d m i n");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.method, Method::Agent);
+        assert_eq!(e.focus, Field::User);
+        assert!(!e.fields().any(|f| f == Field::Key || f == Field::Password));
+    });
+    cx.simulate_keystrokes("shift-tab right enter");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.focus, Field::Password);
+        assert!(e.errors.contains_key(&Field::Password));
+        assert_eq!(e.text(Field::User), "admin");
+    });
+    cx.simulate_keystrokes("d u m m y");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.text(Field::Password), "•••••");
+        assert!(e.values.values().all(|v| !v.contains("dummy")));
+        assert!(s.ws.sessions[&1].input.is_empty());
+    });
+    click(cx, "Save");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Credentials));
+        let data = &s.ws.catalog;
+        let id = data.named(Kind::Credential, "team").unwrap();
+        assert_eq!(data.credentials[&id].method, Method::Password);
+        assert!(data.credentials[&id].key.is_empty());
+    });
+    click(cx, "team");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.editor.as_ref().unwrap().text(Field::Password), "")
+    });
+    click(cx, "Delete");
+    cx.simulate_keystrokes("escape");
+    click(cx, "Delete");
+    click(cx, "Confirm delete");
+    shell.read_with(cx, |s, _| {
+        assert!(s.ws.catalog.named(Kind::Credential, "team").is_none())
+    });
+}
+
+#[gpui::test]
+fn clicking_an_edit_icon_and_picking_values_never_opens_a_session(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    click(cx, "Edit host web-01");
+    click(cx, "Choose credential");
+    click(cx, "Development");
+    click(cx, "Choose tags");
+    click(cx, "api");
+    click(cx, "data");
+    cx.simulate_keystrokes("enter");
+    click(cx, "Username");
+    cx.simulate_keystrokes("r o o t left shift-left e");
+    click(cx, "Save");
+    shell.read_with(cx, |s, _| {
+        assert!(s.editor.is_none());
+        let h = &s.ws.catalog.hosts[&0];
+        assert_eq!(h.tags, ["nginx", "data"]);
+        assert_eq!(h.profile.user, "roet");
+        assert_eq!(h.profile.credential, Some(mock::DEPLOY + 1));
+        assert_eq!(s.ws.sessions.len(), 3);
+        assert_eq!(s.ws.active(), Some(1));
+    });
+}
+
+#[gpui::test]
+fn a_new_child_group_is_visible_empty_and_can_be_renamed_in_a_small_window(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.simulate_resize(gpui::size(px(740.), px(470.)));
+    click(cx, "New group");
+    cx.simulate_keystrokes("l a b tab down");
+    click(cx, "Staging");
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("Staging / lab").is_some());
+    click(cx, "Command palette");
+    cx.simulate_keystrokes("e d i t g r o u p l a b enter");
+    keys(cx, "cmd-a", "ctrl-a");
+    cx.simulate_keystrokes("c i enter");
+    shell.read_with(cx, |s, _| {
+        assert!(s.ws.catalog.named(Kind::Group, "lab").is_none());
+        let id = s.ws.catalog.named(Kind::Group, "ci").unwrap();
+        assert_eq!(s.ws.catalog.path(Some(id)), "Staging / ci");
+    });
+}
+
+#[gpui::test]
+fn editing_from_the_host_picker_keeps_the_active_tab_and_reveals_the_selected_group(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    click(cx, "Find host or tag");
+    cx.simulate_keystrokes("s t u d i o");
+    keys(cx, "cmd-e", "ctrl-shift-h");
+    cx.simulate_keystrokes("end 2 enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.ws.catalog.hosts[&8].name, "studio2");
+        assert_eq!(s.ws.active(), Some(1));
+        assert!(!s.ws.collapsed.contains(&mock::PERSONAL));
+    });
+}
+
+#[test]
+fn changing_a_parent_or_credential_never_bakes_in_an_inherited_value() {
+    let mut data = mock::sample();
+    let e = Editor::new(&data, Kind::Host, Some(0));
+    let p = e.profile(&data);
+    assert!(p.user.is_empty() && p.key.is_empty() && p.jump.is_empty() && p.credential.is_none());
+    let r = data.resolve(&p);
+    assert_eq!(r.user.from.as_deref(), Some("Prod deploy"));
+    assert_eq!(r.key.from.as_deref(), Some("Prod deploy"));
+    assert_eq!(r.credential.from.as_deref(), Some("Production"));
+    assert_eq!(r.jump.from.as_deref(), Some("US East"));
+    data.groups.get_mut(&mock::PRODUCTION).unwrap().profile.user = "root".into();
+    assert_eq!(data.resolve(&p).user.text, "root");
+    let mut p = p;
+    p.credential = Some(mock::DEPLOY + 1);
+    let r = data.resolve(&p);
+    assert_eq!(r.user.text, "dev");
+    assert_eq!(r.method, Some(Method::Agent));
+    assert_eq!(r.key.text, "~/.ssh/prod_ed25519");
+    p.user = "typed".into();
+    assert_eq!(data.resolve(&p).user.from, None);
+    assert_eq!(data.resolve(&p).user.text, "typed");
+}
+
+#[test]
+fn parents_and_jump_hosts_cannot_form_cycles_even_through_inheritance() {
+    let data = mock::sample();
+    let mut e = Editor::new(&data, Kind::Group, Some(mock::PRODUCTION));
+    e.focus_on(Field::Group);
+    assert!(
+        !e.choices(&data)
+            .iter()
+            .any(|v| v == "US East" || v == "Production")
+    );
+    e.values.insert(Field::Group, "us East".into());
+    assert!(
+        e.candidate(&data)
+            .err()
+            .unwrap()
+            .contains_key(&Field::Group)
+    );
+    e.values.remove(&Field::Group);
+    e.values.insert(Field::Jump, "edge-01".into());
+    assert!(e.candidate(&data).err().unwrap().contains_key(&Field::Jump));
+    let mut edge = Editor::new(&data, Kind::Host, Some(3));
+    edge.values.insert(Field::Jump, "web-01".into());
+    assert!(
+        edge.candidate(&data)
+            .err()
+            .unwrap()
+            .contains_key(&Field::Jump)
+    );
+    edge.values.remove(&Field::Jump);
+    edge.values.insert(Field::Name, "gateway".into());
+    let (updated, _) = edge.candidate(&data).unwrap();
+    assert_eq!(updated.connect(0).jump, "gateway");
+    assert_eq!(data.connect(0).jump, "edge-01");
+}
+
+#[test]
+fn renaming_and_removing_a_credential_or_group_preserves_the_rest_of_the_tree() {
+    let data = mock::sample();
+    let mut e = Editor::new(&data, Kind::Credential, Some(mock::DEPLOY));
+    e.values.insert(Field::Name, "Team".into());
+    e.values.insert(Field::User, "builder".into());
+    let (mut next, _) = e.candidate(&data).unwrap();
+    assert_eq!(next.connect(0).user, "builder");
+    assert_eq!(
+        next.resolve(&next.hosts[&0].profile).user.from.as_deref(),
+        Some("Team")
+    );
+    assert!(next.remove(Kind::Host, 3).is_err());
+    next.remove(Kind::Group, mock::EAST).unwrap();
+    assert_eq!(next.path(next.hosts[&0].profile.group), "Production");
+    assert_eq!(next.connect(0).jump, "");
+    next.remove(Kind::Credential, mock::DEPLOY).unwrap();
+    assert!(next.profiles().all(|p| p.credential != Some(mock::DEPLOY)));
+    assert_eq!(next.connect(0).user, "demo");
+}
+
+#[test]
+fn a_bad_port_or_credential_does_not_create_the_typed_group() {
+    let data = mock::sample();
+    let mut e = Editor::new(&data, Kind::Host, Some(1));
+    e.values.insert(Field::Group, "Sandbox".into());
+    e.values.insert(Field::Credential, "Missing".into());
+    e.values.insert(Field::Address, "2001:db8::1".into());
+    e.values.insert(Field::Jump, "ops@edge.example:2222".into());
+    for port in ["-1", "0", "65536", "22.1", "+22"] {
+        e.values.insert(Field::Port, port.into());
+        let errors = e.candidate(&data).err().unwrap();
+        assert!(errors.contains_key(&Field::Port) && errors.contains_key(&Field::Credential));
+    }
+    assert!(data.named(Kind::Group, "Sandbox").is_none());
+    e.values.remove(&Field::Credential);
+    e.values.insert(Field::Port, "65535".into());
+    e.values.insert(Field::Tags, "CI, ci , Api, ,API".into());
+    let (saved, id) = e.candidate(&data).unwrap();
+    assert_eq!(saved.connect(id).addr, "[2001:db8::1]:65535");
+    assert_eq!(saved.hosts[&id].tags, ["CI", "Api"]);
+    assert_eq!(saved.path(saved.hosts[&id].profile.group), "Sandbox");
+}
+
+#[gpui::test]
+fn making_a_credential_inside_a_host_draft_returns_to_the_original_field(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    click(cx, "New host");
+    cx.simulate_keystrokes("n a s tab s e r v e r tab tab tab tab t e a m down");
+    click(cx, "New credential");
+    cx.simulate_keystrokes("escape");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.focus, Field::Credential);
+        assert_eq!(e.text(Field::Name), "nas");
+        assert_eq!(e.text(Field::Credential), "team");
+        assert!(s.ws.catalog.named(Kind::Credential, "team").is_none());
+    });
+    keys(cx, "cmd-n", "ctrl-n");
+    cx.simulate_keystrokes("right tab a l e x enter");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.focus, Field::Credential);
+        let data = &s.ws.catalog;
+        let r = data.resolve(&e.profile(data));
+        assert_eq!(r.user.text, "alex");
+        assert_eq!(r.user.from.as_deref(), Some("team"));
+        assert!(data.named(Kind::Host, "nas").is_none());
+    });
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        let data = &s.ws.catalog;
+        let id = data.named(Kind::Host, "nas").unwrap();
+        assert_eq!(data.connect(id).user, "alex");
+    });
+}
+
+#[test]
+fn each_credential_method_requires_only_its_own_fields() {
+    let data = mock::sample();
+    let mut e = Editor::new(&data, Kind::Credential, None);
+    e.values.insert(Field::Name, "Prod deploy".into());
+    e.values.insert(Field::Key, "~/.ssh/config.pub".into());
+    let errors = e.candidate(&data).err().unwrap();
+    assert!(errors.contains_key(&Field::Name) && errors.contains_key(&Field::Key));
+    e.values.insert(Field::Name, "New profile".into());
+    e.values.insert(Field::Key, "~/.ssh/deploy".into());
+    assert!(e.candidate(&data).is_ok());
+    e.set_method(Method::Agent);
+    assert!(e.candidate(&data).err().unwrap().contains_key(&Field::User));
+    e.values.insert(Field::User, "deploy".into());
+    let (updated, id) = e.candidate(&data).unwrap();
+    assert!(updated.credentials[&id].key.is_empty());
+    e.set_method(Method::Password);
+    assert!(
+        e.candidate(&data)
+            .err()
+            .unwrap()
+            .contains_key(&Field::Password)
+    );
+    e.focus_on(Field::Password);
+    e.replace(0..0, "🔑é");
+    assert_eq!(e.text(Field::Password), "••");
+    e.set_method(Method::Key);
+    assert!(e.text(Field::Password).is_empty());
+    assert_eq!(e.text(Field::Key), "~/.ssh/deploy");
+}
+
+#[test]
+fn invalid_destinations_and_duplicate_names_are_rejected_before_saving() {
+    let data = mock::sample();
+    let mut e = Editor::new(&data, Kind::Host, Some(0));
+    e.values.insert(Field::Name, "WORKER-02".into());
+    e.values.insert(Field::Jump, "user@host:70000".into());
+    for bad in [
+        "host:22",
+        "ssh://web",
+        "a b",
+        "bad..domain",
+        "-V",
+        "256.1.2.3",
+        "user@host",
+        "[::1",
+    ] {
+        e.values.insert(Field::Address, bad.into());
+        let errors = e.candidate(&data).err().unwrap();
+        assert!(errors.contains_key(&Field::Address), "{bad}");
+        assert!(errors.contains_key(&Field::Jump) && errors.contains_key(&Field::Name));
+    }
+}
+
+#[gpui::test]
+fn the_group_pencil_opens_its_editor_without_collapsing_the_tree(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    let row = cx.debug_bounds("Production").unwrap();
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "Edit group Production");
+    shell.read_with(cx, |s, _| {
+        let editor = s.editor.as_ref().unwrap();
+        assert_eq!(editor.id, Some(mock::PRODUCTION));
+        assert!(!s.ws.collapsed.contains(&mock::PRODUCTION));
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "Edit host web-01");
+    click(cx, "Delete");
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        assert!(s.ws.catalog.hosts.contains_key(&0));
+        assert!(s.editor.is_some());
+        assert_eq!(s.ws.sessions.len(), 3);
+    });
+}
+
+#[gpui::test]
+fn composition_and_paste_respect_the_selection_and_never_paste_a_private_key(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{ClipboardItem, EntityInputHandler};
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    click(cx, "New host");
+    cx.update(|w, cx| {
+        shell.update(cx, |s, cx| {
+            s.replace_text_in_range(None, "🌐", w, cx);
+            s.replace_and_mark_text_in_range(None, "a", Some(1..1), w, cx);
+            s.replace_text_in_range(None, "á", w, cx);
+            assert_eq!(s.selected_text_range(false, w, cx).unwrap().range, 3..3);
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("db".into()));
+    });
+    cx.simulate_keystrokes("shift-left");
+    keys(cx, "cmd-v", "ctrl-v");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.editor.as_ref().unwrap().text(Field::Name), "🌐db")
+    });
+    click(cx, "Private key path");
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nexample".into(),
+        ))
+    });
+    keys(cx, "cmd-v", "ctrl-v");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.text(Field::Key), "");
+        assert!(e.errors.contains_key(&Field::Key));
+        assert!(s.ws.sessions[&1].input.is_empty());
+    });
+}
+
+#[gpui::test]
+fn an_invalid_jump_gets_scrolled_into_view_at_the_minimum_size(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.simulate_resize(gpui::size(px(740.), px(470.)));
+    keys(cx, "cmd-n", "ctrl-shift-n");
+    cx.simulate_keystrokes("shift-tab b a d space h o p enter");
+    cx.simulate_keystrokes("w e b tab h o s t enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.editor.as_ref().unwrap().focus, Field::Jump)
+    });
+    let jump = cx.debug_bounds("Jump host").unwrap();
+    assert!(jump.bottom() < cx.debug_bounds("Save").unwrap().top());
+    cx.simulate_keystrokes("b a s t i o n enter");
+    shell.read_with(cx, |s, _| {
+        let id = s.ws.catalog.named(Kind::Host, "web").unwrap();
+        assert_eq!(s.ws.catalog.connect(id).jump, "bastion");
+    });
+}

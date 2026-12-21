@@ -39,7 +39,7 @@ impl Rect {
     }
 }
 impl Shell {
-    fn button(
+    pub(crate) fn button(
         &self,
         id: impl Into<ElementId>,
         name: impl Into<String>,
@@ -62,7 +62,7 @@ impl Shell {
             }))
     }
 
-    fn tool(
+    pub(crate) fn tool(
         &self,
         id: impl Into<ElementId>,
         name: &'static str,
@@ -132,9 +132,9 @@ impl Shell {
         for (i, tab) in self.ws.tabs.iter().enumerate() {
             let active = i == self.ws.current;
             let ids = tab.layout.ids();
-            let name = HOSTS[self.ws.sessions[&ids[0]].host].name;
+            let name = &self.ws.sessions[&ids[0]].connection.name;
             let label = if ids.len() == 1 {
-                name.into()
+                name.clone()
             } else {
                 format!("{} +{}", name, ids.len() - 1)
             };
@@ -152,7 +152,7 @@ impl Shell {
                     d.bg(rgb(c.base)).font_weight(FontWeight::MEDIUM)
                 })
                 .child(dot(c.green))
-                .child(label)
+                .child(div().max_w(px(175.)).truncate().child(label))
                 .child(
                     self.tool(
                         ("close-tab", i),
@@ -234,61 +234,93 @@ impl Shell {
         let c = self.prefs.colors();
         let mut tree = col()
             .id("host-tree")
+            .track_scroll(&self.tree_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(2.));
-        let mut previous = Vec::<&str>::new();
-        for (i, h) in HOSTS.iter().enumerate() {
-            let path = h.group.split(" / ").collect::<Vec<_>>();
-            let mut visible = true;
-            for (depth, title) in path.iter().enumerate() {
-                let group = if depth == 0 { *title } else { h.group };
-                let closed = self.ws.collapsed.contains(group);
-                if previous.get(..=depth) != path.get(..=depth) {
-                    tree = tree.child(
-                        self.button(format!("group-{group}"), group, Cmd::ToggleGroup(group), cx)
-                            .h(px(31.))
-                            .pl(px(6. + depth as f32 * 16.))
-                            .gap(px(6.))
-                            .flex_none()
-                            .text_color(rgb(c.muted))
-                            .child(
-                                icon(if closed { Icon::Right } else { Icon::Down }).size(px(13.)),
-                            )
-                            .child(icon(Icon::Folder).text_color(rgb(c.muted)))
-                            .child(*title),
-                    );
-                }
-                if closed {
-                    visible = false;
-                    break;
-                }
-            }
-            previous = path;
-            if !visible {
+        let data = &self.ws.catalog;
+        for (kind, i, depth) in self.ws.tree() {
+            let label = match kind {
+                Kind::Group => &data.groups[&i].name,
+                Kind::Host => &data.hosts[&i].name,
+                Kind::Credential => unreachable!(),
+            };
+            let edit_name = format!("Edit {} {label}", kind.label());
+            let edit = self
+                .tool(
+                    ("edit", i),
+                    if kind == Kind::Group {
+                        "Edit group"
+                    } else {
+                        "Edit host"
+                    },
+                    Icon::Edit,
+                    Cmd::Edit(kind, Some(i)),
+                    cx,
+                )
+                .aria_label(edit_name.clone())
+                .debug_selector(|| edit_name)
+                .size(px(23.))
+                .flex_none()
+                .when(kind == Kind::Group || self.ws.host() != Some(i), |d| {
+                    d.invisible().group_hover("tree-row", |d| d.visible())
+                });
+            let indent = (depth as f32 * 16.).min(b.w - 146.);
+            if kind == Kind::Group {
+                let group = &data.groups[&i];
+                let closed = self.ws.collapsed.contains(&i);
+                tree = tree.child(
+                    self.button(("group", i), data.path(Some(i)), Cmd::ToggleGroup(i), cx)
+                        .group("tree-row")
+                        .h(px(31.))
+                        .pl(px(6. + indent))
+                        .pr(px(5.))
+                        .gap(px(6.))
+                        .flex_none()
+                        .text_color(rgb(c.muted))
+                        .child(icon(if closed { Icon::Right } else { Icon::Down }).size(px(13.)))
+                        .child(icon(Icon::Folder).text_color(rgb(c.muted)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .child(group.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(c.dim))
+                                .child(data.host_count(i).to_string()),
+                        )
+                        .child(edit),
+                );
                 continue;
             }
+            let h = &data.hosts[&i];
             let current = self.ws.host() == Some(i);
             let live = self.ws.sessions.values().any(|s| s.host == i);
-            let label = col().min_w_0().child(div().truncate().child(h.name)).when(
-                self.prefs.show_addresses,
-                |d| {
+            let label = col()
+                .min_w_0()
+                .flex_1()
+                .child(div().truncate().child(h.name.clone()))
+                .when(self.prefs.show_addresses, |d| {
                     d.child(
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(c.dim))
                             .truncate()
-                            .child(h.addr),
+                            .child(h.addr.clone()),
                     )
-                },
-            );
+                });
             tree = tree.child(
-                self.button(("host", i), h.name, Cmd::Visit(i), cx)
+                self.button(("host", i), h.name.clone(), Cmd::Visit(i), cx)
+                    .group("tree-row")
                     .h(px(if self.prefs.show_addresses { 46. } else { 32. }))
-                    .pl(px(27. + (previous.len() - 1) as f32 * 16.))
-                    .pr(px(12.))
-                    .gap(px(9.))
+                    .pl(px(11. + indent))
+                    .pr(px(5.))
+                    .gap(px(8.))
                     .flex_none()
                     .when(current, |d| {
                         d.bg(rgb(c.selected))
@@ -297,8 +329,8 @@ impl Shell {
                     })
                     .child(icon(Icon::Server).text_color(rgb(if current { c.blue } else { c.dim })))
                     .child(label)
-                    .child(spacer())
-                    .when(live, |d| d.child(dot(c.green))),
+                    .when(live, |d| d.child(dot(c.green)))
+                    .child(edit),
             );
         }
         let mut live = col()
@@ -307,7 +339,7 @@ impl Shell {
             .overflow_y_scroll()
             .gap(px(2.));
         for (&id, s) in &self.ws.sessions {
-            let h = &HOSTS[s.host];
+            let h = &s.connection;
             let active = self.ws.active() == Some(id);
             let detached = self.ws.location(id).is_none();
             live = live.child(
@@ -327,7 +359,7 @@ impl Shell {
                     col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(h.name))
+                        .child(div().truncate().child(h.name.clone()))
                         .child(
                             div()
                                 .truncate()
@@ -376,7 +408,42 @@ impl Shell {
                         c,
                     )),
             )
-            .child(self.heading("HOSTS", HOSTS.len()))
+            .child(
+                row()
+                    .h(px(32.))
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .pl(px(10.))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(c.dim))
+                            .child(format!("HOSTS    {}", data.hosts.len())),
+                    )
+                    .child(spacer())
+                    .child(self.tool(
+                        "credentials",
+                        "Credentials",
+                        Icon::Key,
+                        Cmd::Show(Overlay::Credentials),
+                        cx,
+                    ))
+                    .child(self.tool(
+                        "new-group",
+                        "New group",
+                        Icon::NewFolder,
+                        Cmd::Edit(Kind::Group, None),
+                        cx,
+                    ))
+                    .child(self.tool(
+                        "new-host",
+                        "New host",
+                        Icon::Plus,
+                        Cmd::Edit(Kind::Host, None),
+                        cx,
+                    )),
+            )
             .child(tree)
             .child(div().h(px(1.)).bg(rgb(c.line)).my(px(8.)))
             .child(self.heading("SESSIONS", self.ws.sessions.len()))
@@ -414,7 +481,7 @@ impl Shell {
     fn pane(&self, id: Id, b: Rect, split: bool, zoom: bool, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
         let s = &self.ws.sessions[&id];
-        let h = &HOSTS[s.host];
+        let h = &s.connection;
         let active = self.ws.active() == Some(id);
         let mut header = row()
             .h(px(38.))
@@ -437,7 +504,12 @@ impl Shell {
                         .ml(px(5.))
                         .text_color(rgb(c.dim))
                         .text_size(px(12.))
-                        .child(h.addr),
+                        .truncate()
+                        .child(if h.jump.is_empty() {
+                            h.addr.clone()
+                        } else {
+                            format!("{}   via {}", h.addr, h.jump)
+                        }),
                 )
             })
             .child(spacer());
@@ -750,6 +822,7 @@ impl Shell {
         let (title, action) = match overlay {
             Overlay::Commands => ("Search commands", "Run"),
             Overlay::New => ("New session", "Open new"),
+            Overlay::Credentials => ("Search credentials", "Edit"),
             _ => ("Find host, address or tag", "Open"),
         };
         let choices = self.choices();
@@ -779,12 +852,14 @@ impl Shell {
                         d.bg(rgb(c.selected)).text_color(rgb(c.blue))
                     })
                     .child(icon(item.icon).text_color(rgb(c.blue)))
-                    .child(item.label)
+                    .child(div().min_w_0().max_w(px(244.)).truncate().child(item.label))
                     .child(spacer())
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(rgb(c.muted))
+                            .min_w_0()
+                            .truncate()
                             .child(item.hint),
                     ),
             );
@@ -823,10 +898,16 @@ impl Shell {
                         .gap(px(6.))
                         .text_size(px(12.))
                         .text_color(rgb(c.dim))
-                        .child(if overlay == Overlay::Commands {
-                            title
-                        } else {
-                            "Shift ↵  Split right      Alt ↵  Split down"
+                        .child(match overlay {
+                            Overlay::Commands => title,
+                            Overlay::Credentials => "Credentials",
+                            _ => {
+                                if cfg!(target_os = "macos") {
+                                    "⌘ E  Edit     Shift ↵  Right     Alt ↵  Down"
+                                } else {
+                                    "Ctrl ⇧ H  Edit     Shift ↵  Right     Alt ↵  Down"
+                                }
+                            }
                         })
                         .child(spacer())
                         .child(key("↑ ↓", c))
@@ -868,6 +949,14 @@ impl Render for Shell {
                 let x = f32::from(e.position.x);
                 let y = f32::from(e.position.y);
                 match this.drag {
+                    Some(Drag::SelectText(field)) => {
+                        let index = this.field_index(field, e.position.x);
+                        if let Some(editor) = &mut this.editor
+                            && editor.focus == field
+                        {
+                            editor.selection.move_to(index, true);
+                        }
+                    }
                     Some(Drag::Sidebar) => this.prefs.width = x.clamp(194., 420.),
                     Some(Drag::Divider {
                         key,
@@ -965,7 +1054,13 @@ impl Render for Shell {
         if let Some(msg) = &self.warning {
             footer = footer.child(div().truncate().child(msg.clone()))
         } else if let Some(i) = self.ws.host() {
-            footer = footer.child(div().ml(px(12.)).child(HOSTS[i].group))
+            footer = footer.child(
+                div().ml(px(12.)).min_w_0().truncate().child(
+                    self.ws
+                        .catalog
+                        .path(self.ws.catalog.hosts[&i].profile.group),
+                ),
+            )
         }
         footer = footer
             .child(spacer())
@@ -1000,7 +1095,9 @@ impl Render for Shell {
                 cx,
             ));
         content = content.child(footer);
-        if let Some(o) = self.overlay {
+        if let Some(e) = &self.editor {
+            content = content.child(self.editor_modal(e, w, h, cx));
+        } else if let Some(o) = self.overlay {
             content = content.child(self.modal(o, cx))
         }
         content

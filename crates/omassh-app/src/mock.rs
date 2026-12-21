@@ -1,69 +1,81 @@
 //! Deterministic data for exercising the shell. Input is never passed to a shell.
-pub struct Host {
-    pub name: &'static str,
-    pub user: &'static str,
-    pub addr: &'static str,
-    pub group: &'static str,
-    pub tags: &'static str,
-}
+use crate::catalog::{Catalog, Connection, Credential, Group, Host, Method, Profile};
 
-const fn host(
-    name: &'static str,
-    user: &'static str,
-    addr: &'static str,
-    group: &'static str,
-    tags: &'static str,
-) -> Host {
-    Host {
-        name,
-        user,
-        addr,
-        group,
-        tags,
+pub const PRODUCTION: usize = 9;
+pub const EAST: usize = 10;
+pub const EUROPE: usize = 11;
+pub const STAGING: usize = 12;
+pub const PERSONAL: usize = 13;
+pub const DEPLOY: usize = 14;
+
+pub fn sample() -> Catalog {
+    let mut data = Catalog::default();
+    for (name, user, addr, group, tags) in [
+        ("web-01", "", "10.0.1.11", EAST, "api nginx"),
+        ("worker-02", "ops", "10.0.1.24", EAST, "redis jobs"),
+        ("db-01", "postgres", "10.0.2.10", EAST, "postgres data"),
+        ("edge-01", "ops", "10.1.3.17", EUROPE, "gateway"),
+        ("web-02", "", "10.1.3.18", EUROPE, "api nginx"),
+        ("web-stage", "", "192.0.2.18", STAGING, "api preview"),
+        ("build-01", "", "192.0.2.35", STAGING, "ci runner"),
+        ("homelab", "", "192.0.2.46", PERSONAL, "linux"),
+        ("studio", "", "192.0.2.56", PERSONAL, "media"),
+    ] {
+        let id = data.allocate();
+        data.hosts.insert(
+            id,
+            Host {
+                name: name.into(),
+                addr: addr.into(),
+                tags: tags.split_whitespace().map(String::from).collect(),
+                profile: Profile {
+                    group: Some(group),
+                    user: user.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
     }
+    for (name, group, credential, jump) in [
+        ("Production", None, Some(DEPLOY), ""),
+        ("US East", Some(PRODUCTION), None, "edge-01"),
+        ("Europe", Some(PRODUCTION), None, ""),
+        ("Staging", None, Some(DEPLOY + 1), ""),
+        ("Personal", None, Some(DEPLOY + 2), ""),
+    ] {
+        let id = data.allocate();
+        data.groups.insert(
+            id,
+            Group {
+                name: name.into(),
+                profile: Profile {
+                    group,
+                    credential,
+                    jump: jump.into(),
+                    ..Default::default()
+                },
+            },
+        );
+    }
+    for (name, method, user, key) in [
+        ("Prod deploy", Method::Key, "deploy", "~/.ssh/prod_ed25519"),
+        ("Development", Method::Agent, "dev", ""),
+        ("Home lab", Method::Password, "alex", ""),
+    ] {
+        let id = data.allocate();
+        data.credentials.insert(
+            id,
+            Credential {
+                name: name.into(),
+                method,
+                user: user.into(),
+                key: key.into(),
+            },
+        );
+    }
+    data
 }
-
-pub const HOSTS: &[Host] = &[
-    host(
-        "web-01",
-        "deploy",
-        "10.0.1.11",
-        "Production / US East",
-        "api nginx",
-    ),
-    host(
-        "worker-02",
-        "ops",
-        "10.0.1.24",
-        "Production / US East",
-        "redis jobs",
-    ),
-    host(
-        "db-01",
-        "postgres",
-        "10.0.2.10",
-        "Production / US East",
-        "postgres data",
-    ),
-    host(
-        "edge-01",
-        "ops",
-        "10.1.3.17",
-        "Production / Europe",
-        "gateway",
-    ),
-    host(
-        "web-02",
-        "deploy",
-        "10.1.3.18",
-        "Production / Europe",
-        "api nginx",
-    ),
-    host("web-stage", "dev", "192.0.2.18", "Staging", "api preview"),
-    host("build-01", "dev", "192.0.2.35", "Staging", "ci runner"),
-    host("homelab", "alex", "192.0.2.46", "Personal", "linux"),
-    host("studio", "alex", "192.0.2.56", "Personal", "media"),
-];
 
 #[derive(Clone, Copy)]
 pub enum Ink {
@@ -78,6 +90,7 @@ use Ink::*;
 pub type Line = Vec<(Ink, String)>;
 pub struct Session {
     pub host: usize,
+    pub connection: Connection,
     pub input: String,
     pub lines: Vec<Line>,
     pub path: &'static str,
@@ -87,10 +100,10 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(index: usize) -> Self {
-        let host = &HOSTS[index];
+    pub fn new(index: usize, connection: Connection) -> Self {
         let mut s = Self {
             host: index,
+            connection,
             input: String::new(),
             lines: vec![],
             path: match index {
@@ -105,7 +118,10 @@ impl Session {
         };
         s.line(
             Dim,
-            format!("Last login: Mon Dec 21 14:0{}:16 from 10.0.0.5", index),
+            format!(
+                "Last login: Mon Dec 21 14:{:02}:16 from 10.0.0.5",
+                index % 60
+            ),
         );
         s.line(Text, "");
         if index < 3 {
@@ -120,14 +136,14 @@ impl Session {
         } else {
             s.line(
                 Success,
-                format!("Connected to {} ({})", host.name, host.addr),
+                format!("Connected to {} ({})", s.connection.name, s.connection.addr),
             );
             s.line(Text, "");
         }
         s
     }
     pub fn prompt(&self) -> Line {
-        let h = &HOSTS[self.host];
+        let h = &self.connection;
         vec![
             (Success, format!("{}@{} ", h.user, h.name)),
             (Blue, format!("{} ", self.path)),
@@ -156,7 +172,7 @@ impl Session {
     pub fn submit(&mut self) {
         self.lines.drain(..self.lines.len().saturating_sub(490));
         self.lines.push(self.prompt());
-        let h = &HOSTS[self.host];
+        let h = &self.connection;
         let command = std::mem::take(&mut self.input);
         let query = command.trim();
         if !query.is_empty() {
@@ -179,8 +195,8 @@ impl Session {
                     "jobs, logs, docker compose ps, clear, exit"
                 ),
             ),
-            "whoami" => self.line(Text, h.user),
-            "hostname" => self.line(Text, h.name),
+            "whoami" => self.line(Text, h.user.clone()),
+            "hostname" => self.line(Text, h.name.clone()),
             "pwd" => self.line(Text, self.path),
             "ls" | "ls -la" => {
                 self.line(Blue, "config    logs    releases    shared    compose.yml")
@@ -252,7 +268,7 @@ impl Session {
 
 #[test]
 fn history_preserves_the_current_draft() {
-    let mut session = Session::new(0);
+    let mut session = Session::new(0, sample().connect(0));
     session.input = "draft".into();
     session.recall(true);
     assert!(session.input.starts_with("tail"));
