@@ -214,7 +214,21 @@ fn executable_file(path: &Path) -> bool {
     metadata.is_file()
 }
 
-fn probe_command(program: &Path, flag: &str) -> Command {
+pub fn find_tool(name: &str, client: Option<&Path>) -> Option<PathBuf> {
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    client
+        .map(|ssh| ssh.with_file_name(&name))
+        .into_iter()
+        .chain(
+            Environment::current()
+                .directories()
+                .into_iter()
+                .map(|(dir, _)| dir.join(&name)),
+        )
+        .find(|path| executable_file(path))
+}
+
+pub fn probe_command(program: &Path, flag: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.arg(flag)
         .env("LC_ALL", "C")

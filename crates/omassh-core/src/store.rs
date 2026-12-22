@@ -29,6 +29,15 @@ const SCHEMA: &str = "
     PRAGMA user_version=1;
 ";
 
+/// The SSH client may still be prompting. A launch does not imply a login.
+pub struct Launch {
+    pub host: Id,
+    pub name: String,
+    pub destination: String,
+    pub local_time: String,
+    pub external: bool,
+}
+
 #[derive(Clone)]
 pub struct Store {
     path: PathBuf,
@@ -214,8 +223,75 @@ impl Store {
             .map_err(|_| WRITE)?;
         }
         let (revision, data) = load(&tx)?;
+        // Additive for version 1 profiles. Keep launch writes independent of
+        // catalog revisions so they cannot invalidate an editor draft.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS launches (
+            id INTEGER PRIMARY KEY, host INTEGER NOT NULL, name TEXT NOT NULL,
+            destination TEXT NOT NULL, external INTEGER NOT NULL,
+            started INTEGER NOT NULL DEFAULT(unixepoch())
+        ) STRICT;",
+        )
+        .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok((Self { path, revision }, data))
+    }
+
+    pub fn history(&self) -> Result<Vec<Launch>> {
+        connect(&self.path)?
+            .prepare(
+                "SELECT host, name, destination, external,
+                      strftime('%Y-%m-%d %H:%M',started,'unixepoch','localtime')
+                      FROM launches ORDER BY id DESC LIMIT 250",
+            )
+            .map_err(|_| BROKEN)?
+            .query_map([], |r| {
+                Ok(Launch {
+                    host: r.get(0)?,
+                    name: r.get(1)?,
+                    destination: r.get(2)?,
+                    external: r.get(3)?,
+                    local_time: r.get(4)?,
+                })
+            })
+            .map_err(|_| BROKEN)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|_| BROKEN)
+    }
+
+    pub fn record_launch(
+        &self,
+        host: Id,
+        connection: &crate::catalog::Connection,
+        external: bool,
+    ) -> Result<()> {
+        let mut db = connect(&self.path)?;
+        let tx = db.transaction().map_err(|_| BUSY)?;
+        let dest = if connection.user.is_empty() {
+            connection.addr.clone()
+        } else {
+            format!("{}@{}", connection.user, connection.addr)
+        };
+        tx.execute(
+            "INSERT INTO launches(host,name,destination,external)
+                    SELECT id,?2,?3,?4 FROM records WHERE kind='host' AND id=?1",
+            params![host, connection.name, dest, external],
+        )
+        .map_err(|_| WRITE)?;
+        tx.execute(
+            "DELETE FROM launches WHERE id <=
+                    (SELECT id FROM launches ORDER BY id DESC LIMIT 1 OFFSET 250)",
+            [],
+        )
+        .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)
+    }
+
+    pub fn clear_history(&self) -> Result<()> {
+        connect(&self.path)?
+            .execute("DELETE FROM launches", [])
+            .map_err(|_| WRITE)?;
+        Ok(())
     }
 
     /// Passwords are passed separately from serializable records. Write the
@@ -293,6 +369,12 @@ impl Store {
                 };
             }
             write_records!(hosts, "host");
+            tx.execute(
+                "DELETE FROM launches WHERE host NOT IN
+                        (SELECT id FROM records WHERE kind='host')",
+                [],
+            )
+            .map_err(|_| WRITE)?;
             write_records!(groups, "group");
             write_records!(credentials, "credential");
             let mut add = tx

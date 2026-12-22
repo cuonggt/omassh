@@ -99,13 +99,59 @@ agent authentication and interactive password prompts. Jump hosts use
 identities in OpenSSH or your agent. The app starts a separate client
 without agent forwarding, connection sharing or configured port forwards.
 
-
 The terminal supports scrollback, full-screen programs, terminal mouse
 reporting and composed text. Hold Shift to select text in a mouse-aware
 program. Copy sends only your selection to the clipboard. Remote OSC 52
 clipboard requests are disabled. Paste respects bracketed paste mode and
 is limited to 1 MiB. Ctrl+C, Ctrl+L, arrows and Escape go to the program.
 Use the zoom shortcut again to restore a zoomed SSH pane.
+
+### Check a port
+
+Press **P** or choose **Check port** in a connection review. Omassh checks
+only that destination. It reads the effective host, port and proxy settings
+with the selected client’s `ssh -G`. Your usual OpenSSH configuration applies,
+including any local commands in `Match exec` rules.
+
+A direct check opens and closes a TCP connection. The elapsed time measures
+the TCP connection after name lookup. An open port says nothing about login
+permissions. For one jump host, Omassh requests a noninteractive `ssh -W`
+forward through the jump and waits for the destination’s SSH greeting.
+This requires a trusted jump host and a working agent or key in OpenSSH
+configuration. The probe uses strict host key checks and disables host key
+updates. It never sends a saved password or signs in to the destination.
+
+A refused connection is shown separately from **Unknown**. The latter can
+mean a three-second timeout, failed jump login, custom proxy command or
+multiple jump hosts. Omassh never retries a jump route by dialing the
+destination directly. Closing the review cancels the check.
+
+### External terminal
+
+Choose **External** in a new connection review to start a separate login
+using the same OpenSSH executable, destination and options. Sign in at
+the terminal’s own prompt. The desktop password helper and persistent
+session holder stay out of this login. The terminal owns the session and
+its scrollback. It will not appear in the restored workspace.
+
+On macOS the first launch may ask for permission to control Terminal.
+Allow it in System Settings → Privacy & Security → Automation. Linux tries
+`x-terminal-emulator` and then GNOME Terminal, Konsole, kitty, Alacritty
+and xterm. Windows requests a new console for the SSH executable.
+
+### Connection history
+
+Click the clock in the title bar or choose **Connection history** in
+the command palette. Search by current or previous host name, destination,
+terminal or local time. Enter opens the **current** host settings for
+review. Press Enter again to connect.
+
+The desktop catalog keeps the latest 250 launches, including reconnects
+and external handoffs. An entry records the host ID, name, destination,
+time and terminal type. An SSH prompt or failed login may follow a launch.
+Port checks, switching panes and restoring sessions add no entries.
+Deleting a host removes its launches. **Clear history** asks for confirmation
+and leaves saved hosts, active sessions, scrollback and CLI history intact.
 
 ## Find in terminal
 
@@ -232,6 +278,10 @@ shows the focused pane until there is room again.
 | Rename session | Cmd+Shift+M | Ctrl+Shift+M |
 | Retry attachment or review reconnect | Cmd+R | Ctrl+Shift+R |
 | Choose SSH host | Cmd+Shift+O | Ctrl+Shift+O |
+| Check port during review | P | P |
+| External terminal during new connection review | Cmd+E | Ctrl+E |
+| Connection history | Cmd+Y | Ctrl+Shift+Y |
+| Review clearing history in the picker | Cmd+Shift+Backspace | Ctrl+Shift+Backspace |
 | Copy or paste in SSH | Cmd+C or Cmd+V | Ctrl+Shift+C or Ctrl+Shift+V |
 | New SSH session | Cmd+T | Ctrl+Shift+T |
 | Switch session, including detached panes | Cmd+Shift+S | Ctrl+Shift+S |
@@ -284,6 +334,8 @@ The command palette also lists each record by name. Try searching for
 | Down or Up | Open suggestions for a group, credential, key path, jump or tags and move through them |
 | Space in the tag list | Toggle a tag. Enter finishes the selection |
 | Left or Right on authentication | Switch between private key, SSH agent and password |
+| Cmd+O or Ctrl+O in a key field | Browse for a private key |
+| Cmd+G or Ctrl+G in a key field | Generate an Ed25519 key pair |
 | Cmd+N or Ctrl+N in a credential field | Create a credential and return to the draft |
 | Enter | Apply a suggestion, confirm a deletion or save the form |
 | Cmd+S or Ctrl+S | Validate and save |
@@ -297,10 +349,32 @@ field. It checks duplicate names, addresses, ports from 1 to 65535,
 credential requirements, parent cycles and jump loops. Fix the highlighted
 value and save again. Failed saves leave the catalog unchanged.
 
+### Private keys
+
+In a host, group or private key credential, press Down on **Private key
+path** to see saved paths and local keys. Omassh checks the first line of
+regular files in `~/.ssh` for OpenSSH and PEM private key headers when
+you request suggestions. A scratch profile uses `$OMASSH_APP_HOME/.ssh`
+for suggestions and the default save location. **Browse** checks the
+selected file’s header. You can also type a path. OpenSSH handles the
+key format and passphrase when you connect.
+
+Choose **Generate** and select a new filename in a private, writable
+folder. Enter and confirm your passphrase at the local `ssh-keygen` prompt.
+Escape during generation cancels it. Omassh stages the files in a temporary
+directory beside the destination and uses hard links to publish the key
+and its `.pub` companion without overwriting existing files. Choose a local
+filesystem with hard link support.
+
+After generation, **Copy public key** copies the public half for installation
+on the server. Save the editor to keep the private key path. Canceling an
+edit leaves generated files on disk. Neither key contents nor the passphrase
+are added to the catalog or saved workspace.
+
 ### Credentials and deletion
 
-A key credential requires a private key path. Suggestions come from saved
-records. An agent or password credential requires a username. Creating a
+A key credential requires a private key path. An agent or password
+credential requires a username. Creating a
 credential from a host or group editor saves it separately. Canceling the
 outer draft leaves that credential available.
 
@@ -364,12 +438,15 @@ cargo test --locked -p omassh-app a_disposable_agent -- --ignored
 With the repository's Go toolchain installed, exercise the whole SSH path
 through GPUI. This opt-in test starts a private loopback server, generates
 temporary keys and pins its host key. It uses a dedicated OpenSSH config
-with the agent disabled. It checks interactive commands, a real remote PTY,
-resize, local find and keyboard navigation, detach, resume, clipboard isolation and exit. It needs no external
-host or personal SSH credentials.
+with the agent disabled. It checks direct and single-jump reachability,
+interactive commands, a real remote PTY, resize, local find and keyboard
+navigation, detach, resume, clipboard isolation and exit. The key generation
+test uses a temporary directory and a disposable passphrase. Neither test
+needs an external host or personal SSH credentials.
 
 ```sh
 cargo test --locked -p omassh-app interactive_openssh -- --ignored
+cargo test --locked -p omassh-app keygen_uses -- --ignored
 ```
 
 To capture a native frame on macOS, use a test build. The window exits
@@ -391,7 +468,9 @@ migration plans. `library.rs` connects those operations to GPUI.
 handles their commands. Input, workspace rendering and preferences live in
 `input.rs`, `ui.rs` and `theme.rs`. Local discovery lives in `openssh.rs`
 and the status panel in `diagnostics.rs`. The connection review and argument
-builder live in `connect.rs`. The per-profile lock and versioned workspace
+builder live in `connect.rs`. `keys.rs` handles key selection and generation.
+`probe.rs`, `external.rs` and `history.rs` handle checks, terminal handoff
+and recent launches. The per-profile lock and versioned workspace
 live in `resume.rs`. The `omassh-terminal` crate starts a headless copy of
 the app for each PTY. Its `holder` module owns the OpenSSH process and
 libghostty-vt state, responds to terminal queries and hands one viewer a

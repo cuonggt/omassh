@@ -253,3 +253,69 @@ fn the_go_writer_migrates_to_sqlite_without_touching_the_original_file() {
     let bytes = fs::read(dir.path().join("catalog.sqlite3")).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("private snippet body"));
 }
+
+#[test]
+fn launches_upgrade_v1_preserve_snapshots_and_expire_without_editing_hosts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    let (mut store, mut data) = Store::open(path).unwrap();
+    let vault = Keychain::default();
+    let id = data.allocate();
+    data.put_host(
+        id,
+        Host {
+            name: "web".into(),
+            addr: "127.0.0.1".into(),
+            port: Some(2222),
+            profile: Profile {
+                user: "tester".into(),
+                key: "/private/key-file".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    store.save(&mut data, None, &vault).unwrap();
+    let db = rusqlite::Connection::open(path.join("catalog.sqlite3")).unwrap();
+    db.execute("DROP TABLE launches", []).unwrap();
+    let (other, original) = Store::open(path).unwrap();
+    assert!(original == data);
+    assert!(other.history().unwrap().is_empty());
+    let target = data.connect(id);
+    other.record_launch(id, &target, false).unwrap();
+    data.hosts.get_mut(&id).unwrap().name = "renamed".into();
+    store.save(&mut data, None, &vault).unwrap();
+    let new = data.connect(id);
+    store.record_launch(id, &new, true).unwrap();
+    let list = Store::open(path).unwrap().0.history().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list[0].external);
+    assert_eq!(list[0].name, "renamed");
+    assert!(!list[1].external);
+    assert_eq!(list[1].name, "web");
+    assert_eq!(list[1].destination, "tester@127.0.0.1:2222");
+    assert_eq!(list[1].local_time.len(), 16);
+    // Seed the retention boundary in one transaction.
+    db.execute_batch(
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<249)
+                      INSERT INTO launches(host,name,destination,external)
+                      SELECT 0,'old','old',0 FROM n;",
+    )
+    .unwrap();
+    store.record_launch(id, &new, false).unwrap();
+    let list = store.history().unwrap();
+    assert_eq!(list.len(), 250);
+    assert_eq!(list.last().unwrap().name, "old");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM launches", [], |row| row
+            .get::<_, usize>(0))
+            .unwrap(),
+        250
+    );
+    store.clear_history().unwrap();
+    assert!(other.history().unwrap().is_empty());
+    store.record_launch(id, &new, false).unwrap();
+    data.remove(Kind::Host, id).unwrap();
+    store.save(&mut data, None, &vault).unwrap();
+    assert!(store.history().unwrap().is_empty());
+}

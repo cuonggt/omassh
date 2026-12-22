@@ -3,11 +3,15 @@ use omassh_core::catalog;
 mod connect;
 mod diagnostics;
 mod editor;
+mod external;
 mod form;
+mod history;
 mod input;
+mod keys;
 mod library;
 mod mock;
 mod openssh;
+mod probe;
 mod resume;
 mod sessions;
 use omassh_terminal::holder::State;
@@ -28,6 +32,8 @@ actions!(omassh, [Quit]);
 enum Overlay {
     Hosts,
     New,
+    History,
+    ClearHistory,
     Commands,
     Sessions,
     Find(Id),
@@ -46,10 +52,14 @@ enum Overlay {
 enum Cmd {
     Show(Overlay),
     RefreshSsh,
+    Probe,
+    External,
     ConfirmConnect,
+    EraseHistory,
     Step(omassh_terminal::Direction),
     SaveName(Id),
     SavedLogin,
+    CopyPublicKey,
     ChooseDatabase,
     ApplyImport,
     Dismiss,
@@ -97,6 +107,10 @@ struct Choice {
 struct Shell {
     ws: Workspace,
     database: library::Database,
+    history: Vec<omassh_core::store::Launch>,
+    checking: Option<Task<()>>,
+    reachability: Option<probe::Status>,
+    handing_off: bool,
     saving: bool,
     resume: Option<resume::WorkspaceFile>,
     resume_warning: Option<&'static str>,
@@ -115,6 +129,8 @@ struct Shell {
     overlay: Option<Overlay>,
     editor: Option<Editor>,
     parent_editor: Option<Editor>,
+    key_task: Option<Task<()>>,
+    keygen: Option<keys::Generator>,
     return_to: Option<Overlay>,
     tree_scroll: ScrollHandle,
     form_scroll: ScrollHandle,
@@ -153,6 +169,10 @@ impl Shell {
             resume_warning: None,
             ending: Default::default(),
             import: Default::default(),
+            history: vec![],
+            checking: None,
+            reachability: None,
+            handing_off: false,
             saving: false,
             terminals: HashMap::new(),
             #[cfg(test)]
@@ -167,6 +187,8 @@ impl Shell {
             overlay: None,
             editor: None,
             parent_editor: None,
+            key_task: None,
+            keygen: None,
             return_to: None,
             tree_scroll: ScrollHandle::new(),
             form_scroll: ScrollHandle::new(),
@@ -182,6 +204,7 @@ impl Shell {
             marked: None,
         };
         shell.restore_workspace(cx);
+        shell.load_history();
         cx.observe_window_activation(window, |s, w, cx| {
             s.window_active = w.is_window_active();
             if s.window_active {
@@ -235,6 +258,18 @@ impl Shell {
         use Cmd::*;
         if self.saving {
             return;
+        }
+        if self.keygen.is_some() {
+            return self.keygen_action(cmd, cx);
+        }
+        self.key_task = None;
+        if cmd == Probe {
+            return self.check_port(cx);
+        }
+        self.checking = None;
+        self.reachability = None;
+        if cmd == External {
+            return self.external(cx);
         }
         if let SaveName(id) = cmd {
             if self.overlay == Some(Overlay::Rename(id)) {
@@ -297,7 +332,9 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            SavedLogin | ChooseDatabase | ApplyImport | Step(_) | SaveName(_) => unreachable!(),
+            CopyPublicKey | External | Probe | SavedLogin | ChooseDatabase | ApplyImport
+            | Step(_) | SaveName(_) => unreachable!(),
+            EraseHistory => self.erase_history(previous),
             ConfirmConnect => {
                 if let Some((host, axis, replace)) = self.review_target(previous)
                     && let Err(message) = self.connect(host, axis, replace, None, cx)
@@ -477,6 +514,8 @@ impl Shell {
                 );
             }
             add("New credential", "", I::Plus, Edit(Kind::Credential, None));
+        } else if self.overlay == Some(History) {
+            return self.history_choices();
         } else if self.overlay == Some(Sessions) {
             self.session_choices(cx, &mut list);
         } else if self.overlay == Some(Commands) {
@@ -540,6 +579,12 @@ impl Shell {
                 Show(Diagnostics),
             );
             if !self.demo() {
+                add(
+                    "Connection history",
+                    key("⌘ Y", "Ctrl Shift Y"),
+                    I::History,
+                    Show(History),
+                );
                 add("Import Omassh database", "", I::Layers, Show(Import));
             }
             add("Switch theme", "", I::Sun, Theme);

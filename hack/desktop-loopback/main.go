@@ -94,7 +94,6 @@ func main() {
 	pinned := fmt.Sprintf("[127.0.0.1]:%d %s", port, gossh.MarshalAuthorizedKey(signer.PublicKey()))
 	check(os.WriteFile("known_hosts", []byte(pinned), 0600))
 	config := fmt.Sprintf("Host *\n UserKnownHostsFile %q\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking yes\n UpdateHostKeys no\n BatchMode yes\n IdentityAgent none\n", filepath.Join(dir, "known_hosts"))
-	check(os.WriteFile("ssh_config", []byte(config), 0600))
 	server := ssh.Server{
 		Handler:          shell,
 		MaxTimeout:       3 * time.Minute,
@@ -109,6 +108,20 @@ func main() {
 		server.PasswordHandler = func(c ssh.Context, p string) bool { return c.User() == "tester" && p == password }
 		fmt.Println(password)
 	}
+	// The jump probe may forward only to this same disposable listener.
+	if len(os.Args) == 2 && os.Args[1] == "--jump" {
+		server.ChannelHandlers = map[string]ssh.ChannelHandler{
+			"session":      ssh.DefaultSessionHandler,
+			"direct-tcpip": ssh.DirectTCPIPHandler,
+		}
+		server.LocalPortForwardingCallback = func(_ ssh.Context, host string, p uint32) bool {
+			return host == "127.0.0.1" && p == uint32(port)
+		}
+		config += fmt.Sprintf(" IdentityFile %q\n IdentitiesOnly yes\n", filepath.Join(dir, "test-key"))
+		config += "Host fixture-jump\n HostName 127.0.0.1\n"
+		config += fmt.Sprintf("Host fixture-destination\n HostName 127.0.0.1\n Port %d\n ProxyJump tester@fixture-jump:%d\n", port, port)
+	}
+	check(os.WriteFile("ssh_config", []byte(config), 0600))
 	server.AddHostKey(signer)
 	go func() { _, _ = io.Copy(io.Discard, os.Stdin); _ = server.Close() }()
 	time.AfterFunc(3*time.Minute, func() { _ = server.Close() })

@@ -76,6 +76,7 @@ pub struct Editor {
     pub password: omassh_core::vault::Secret,
     pub save_error: Option<&'static str>,
     pub picker: Option<usize>,
+    pub local_keys: Vec<String>,
     pub deleting: bool,
     pub blocked: Option<&'static str>,
 }
@@ -143,6 +144,7 @@ impl Editor {
             password: Default::default(),
             save_error: None,
             picker: None,
+            local_keys: vec![],
             deleting: false,
             blocked: None,
         };
@@ -242,6 +244,7 @@ impl Editor {
 
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
         let f = self.focus;
+        self.save_error = None;
         // All UI offsets address the mask. Only this buffer ever contains
         // the actual characters, including for selection and IME replacement.
         let inserted = if f == Password {
@@ -308,6 +311,7 @@ impl Editor {
                 .profiles()
                 .map(|p| &p.key)
                 .chain(data.credentials.values().map(|c| &c.key))
+                .chain(self.local_keys.iter())
                 .filter(|v| !v.is_empty())
                 .cloned()
                 .collect(),
@@ -318,14 +322,13 @@ impl Editor {
                 .collect(),
             _ => vec![],
         };
-        items.sort_by_key(|v| v.to_lowercase());
-        items.dedup_by(|a, b| {
-            if self.focus == Key {
-                a == b
-            } else {
-                same(a, b)
-            }
-        });
+        if self.focus == Key {
+            items.sort();
+            items.dedup();
+        } else {
+            items.sort_by_key(|v| v.to_lowercase());
+            items.dedup_by(|a, b| same(a, b));
+        }
         if self.focus != Tags {
             items.push(String::new());
         }
@@ -345,6 +348,7 @@ impl Editor {
             }
             item = selected.join(", ");
         }
+        self.save_error = None;
         self.values.insert(self.focus, item);
         self.focus_on(self.focus);
         if self.focus == Tags {

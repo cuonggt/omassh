@@ -692,6 +692,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
         .create(&scratch)
         .unwrap();
     let mut server = Command::new(server)
+        .arg("--jump")
         .current_dir(&scratch)
         .env("PWD", &scratch)
         .stdin(Stdio::piped())
@@ -735,6 +736,56 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
     });
     click(cx, "Connect with OpenSSH");
     cx.simulate_keystrokes("l o o p b a c k enter");
+    let jump = format!("tester@fixture-jump:{port}");
+    let denied = format!("untrusted@fixture-jump:{port}");
+    let original_keys = std::fs::read(scratch.join("known_hosts")).unwrap();
+    use crate::probe::Status;
+    for (address, route, expected) in [
+        ("127.0.0.1", jump.as_str(), Some(Status::ViaJump)),
+        ("fixture-destination", "", Some(Status::ViaJump)),
+        (
+            "127.0.0.1",
+            denied.as_str(),
+            Some(Status::Unknown("Check jump login")),
+        ),
+        ("127.0.0.1", "", None),
+    ] {
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                let Some(Overlay::Review(id, _)) = s.overlay else {
+                    panic!()
+                };
+                let host = s.ws.catalog.hosts.get_mut(&id).unwrap();
+                host.addr = address.into();
+                host.port = (address == "127.0.0.1").then_some(port);
+                host.profile.jump = route.into();
+                s.dispatch(crate::Cmd::Show(Overlay::Review(id, None)), cx);
+                assert!(s.reachability.is_none() && s.checking.is_none());
+            })
+        });
+        cx.simulate_keystrokes("p");
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if let Some(status) = shell.read_with(cx, |s, _| s.reachability) {
+                if let Some(expected) = expected {
+                    assert_eq!(status, expected, "checking {address} via {route}")
+                } else {
+                    assert!(matches!(status, Status::Open(_)))
+                }
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(6));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        shell.read_with(cx, |s, _| {
+            assert!(s.terminals.is_empty() && s.history.is_empty())
+        });
+    }
+    assert_eq!(
+        original_keys,
+        std::fs::read(scratch.join("known_hosts")).unwrap()
+    );
     click(cx, "Connect now");
     let view = shell.read_with(cx, |s, _| s.terminal().expect("session started").clone());
     let wait = |cx: &mut VisualTestContext, expected: &str| {
@@ -1077,5 +1128,188 @@ fn unread_output_is_coalesced_and_clears_only_when_its_pane_is_focused(cx: &mut 
         assert!(s.record_output(2));
         s.dispatch(crate::Cmd::Focus(3), cx);
         assert!(!s.ws.sessions[&3].unread);
+    });
+}
+
+#[gpui::test]
+fn browsing_for_a_key_validates_the_file_without_saving_the_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test");
+    let public = dir.path().join("test.pub");
+    std::fs::write(&path, "-----BEGIN OPENSSH PRIVATE KEY-----\ndummy").unwrap();
+    std::fs::write(&public, "ssh-ed25519 fixture").unwrap();
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    for kind in [Kind::Host, Kind::Group, Kind::Credential] {
+        cx.update(|_, cx| shell.update(cx, |s, cx| s.dispatch(crate::Cmd::Edit(kind, None), cx)));
+        cx.run_until_parked();
+        click(cx, "Browse for private key");
+        cx.simulate_path_prompt_response(|_| Some(vec![public.clone()]));
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| {
+            let e = s.editor.as_ref().unwrap();
+            assert!(e.save_error.is_some());
+            assert_eq!(e.value(Field::Key), "");
+        });
+        keys(cx, "cmd-o", "ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| {
+            let e = s.editor.as_ref().unwrap();
+            assert_eq!(e.value(Field::Key), path.to_str().unwrap());
+            assert!(e.save_error.is_none());
+            assert_eq!(e.focus, Field::Key);
+        });
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires ssh-keygen and a local PTY"]
+fn keygen_uses_an_ephemeral_terminal_and_only_fills_in_the_path(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("encrypted test");
+    cx.executor().allow_parking();
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.dispatch(crate::Cmd::Edit(Kind::Host, None), cx);
+            let e = s.editor.as_mut().unwrap();
+            e.values.insert(
+                Field::Key,
+                dir.path().join("draft").to_string_lossy().into_owned(),
+            );
+            e.focus_on(Field::Key);
+        })
+    });
+    cx.run_until_parked();
+    let start = |cx: &mut VisualTestContext| {
+        keys(cx, "cmd-g", "ctrl-g");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| {
+            s.keygen.as_ref().unwrap().terminal().unwrap().clone()
+        })
+    };
+    let _ = start(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(!path.exists());
+    shell.read_with(cx, |s, _| {
+        assert!(s.keygen.is_none());
+        assert!(
+            s.editor
+                .as_ref()
+                .unwrap()
+                .value(Field::Key)
+                .ends_with("draft")
+        );
+    });
+    let view = start(cx);
+    for message in ["passphrase", "again", "finished"] {
+        let before = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let text = view.read_with(cx, |t, _| t.visible_text());
+            assert!(!text.contains("fixture-only"));
+            if message == "finished" {
+                if shell.read_with(cx, |s, _| s.keygen.as_ref().is_some_and(|g| g.done())) {
+                    break;
+                }
+            } else if text.contains(message) {
+                cx.simulate_input("fixture-only");
+                cx.simulate_keystrokes("enter");
+                break;
+            }
+            assert!(
+                before.elapsed() < Duration::from_secs(6),
+                "waiting for {message}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    let public = std::fs::read_to_string(path.with_extension("pub")).unwrap();
+    assert!(public.starts_with("ssh-ed25519 "));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    shell.read_with(cx, |s, _| {
+        assert!(s.terminals.is_empty());
+        assert!(s.history.is_empty());
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.value(Field::Key), path.to_str().unwrap());
+        assert!(!e.values.values().any(|v| v.contains("fixture-only")));
+    });
+    click(cx, "Copy public key");
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            public.trim()
+        )
+    });
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| assert!(s.keygen.is_none() && s.editor.is_some()));
+}
+
+#[gpui::test]
+fn history_search_reviews_current_host_and_clears_only_on_confirmation(cx: &mut TestAppContext) {
+    use crate::{
+        catalog::{Host, Profile},
+        library::Database,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            (s.database, s.ws) = Database::open(Some(dir.path()));
+            let id = s.ws.catalog.allocate();
+            s.ws.catalog.put_host(
+                id,
+                Host {
+                    name: "old".into(),
+                    addr: "127.0.0.1".into(),
+                    profile: Profile {
+                        user: "tester".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            let Database::Local(store) = &mut s.database else {
+                panic!()
+            };
+            store
+                .save(&mut s.ws.catalog, None, &omassh_core::vault::System)
+                .unwrap();
+            let snapshot = s.ws.catalog.connect(id);
+            s.record_launch(id, &snapshot, true);
+            s.ws.catalog.hosts.get_mut(&id).unwrap().name = "renamed".into();
+            cx.notify();
+        })
+    });
+    keys(cx, "cmd-y", "ctrl-shift-y");
+    cx.simulate_keystrokes("r e n a m e d");
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.overlay, Some(Overlay::History));
+        let choices = s.choices(cx);
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].label.contains("old"));
+        assert!(choices[0].hint.contains("External"));
+    });
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Review(0, None)));
+        assert!(s.ws.sessions.is_empty() && s.checking.is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "Connection history");
+    click(cx, "Clear connection history");
+    cx.simulate_keystrokes("escape");
+    shell.read_with(cx, |s, _| assert_eq!(s.history.len(), 1));
+    click(cx, "Clear connection history");
+    keys(cx, "cmd-enter", "ctrl-enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::History));
+        assert!(s.history.is_empty());
+        assert_eq!(s.ws.catalog.hosts.len(), 1);
     });
 }

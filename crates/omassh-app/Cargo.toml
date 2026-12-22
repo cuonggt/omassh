@@ -10,6 +10,7 @@ omassh-core = { path = "../omassh-core" }
 zeroize = "1"
 omassh-terminal = { path = "../omassh-terminal" }
 async-io = "2"
+blocking = "1"
 async-process = "2"
 futures-lite = "2"
 gpui = { package = "gpui-pre", version = "=0.3.14" }

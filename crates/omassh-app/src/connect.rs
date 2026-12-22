@@ -14,14 +14,14 @@ use std::{collections::HashSet, ffi::OsString};
 use omassh_core::vault::{self, Reference, Secret};
 use omassh_terminal::askpass::Password;
 
-struct Plan {
+pub(super) struct Plan {
     saved: Option<Reference>,
-    connection: Connection,
+    pub connection: Connection,
     auth: String,
-    args: Vec<OsString>,
+    pub args: Vec<OsString>,
 }
 
-fn valid_login(user: &str) -> bool {
+pub(super) fn valid_login(user: &str) -> bool {
     !user.starts_with('-')
         && user
             .chars()
@@ -229,7 +229,7 @@ impl Shell {
             })
     }
 
-    fn client(&self) -> Result<&std::path::Path, &'static str> {
+    pub fn client(&self) -> Result<&std::path::Path, &'static str> {
         self.ssh
             .as_ref()
             .ok_or("Checking OpenSSH…")?
@@ -275,6 +275,20 @@ impl Shell {
         cx.notify();
     }
 
+    pub fn launch_plan(&self, host: Id) -> Result<Plan, &'static str> {
+        let plan = plan(&self.ws.catalog, host)?;
+        // All network tests use an isolated config with a pinned loopback key.
+        #[cfg(test)]
+        let plan = {
+            let mut plan = plan;
+            let config = self.test_config.as_ref().ok_or("Missing test config.")?;
+            plan.args
+                .splice(0..0, [OsString::from("-F"), config.as_os_str().to_owned()]);
+            plan
+        };
+        Ok(plan)
+    }
+
     pub fn connect(
         &mut self,
         host: Id,
@@ -288,7 +302,7 @@ impl Shell {
         {
             return Err("Session changed. Review it again.");
         }
-        let mut plan = plan(&self.ws.catalog, host)?;
+        let mut plan = self.launch_plan(host)?;
         let password = if let Some(value) = secret {
             if plan.saved.is_none() {
                 return Err("Use the OpenSSH prompt for this host.");
@@ -322,15 +336,6 @@ impl Shell {
         } else {
             None
         };
-        // Tests must opt in to a dedicated config with a pinned loopback key.
-        #[cfg(test)]
-        let plan = {
-            let mut plan = plan;
-            let config = self.test_config.as_ref().ok_or("Missing test config.")?;
-            plan.args
-                .splice(0..0, [OsString::from("-F"), config.as_os_str().to_owned()]);
-            plan
-        };
         if !self.demo() {
             let executable = std::env::current_exe().map_err(|_| "Cannot locate Omassh.")?;
             let program = self.client()?.to_owned();
@@ -340,6 +345,7 @@ impl Shell {
                     .launch(profile, &executable, &program, &plan.args, password, theme)
                     .is_ok()
             })?;
+            self.record_launch(host, &self.ws.sessions[&id].connection.clone(), false);
             self.attach_session(id, true, cx);
             return Ok(());
         }
@@ -392,7 +398,8 @@ impl Shell {
                         .child(value),
                 )
         };
-        let mut body = col().px(px(20.)).py(px(16.)).gap(px(13.));
+        let mut body = col().px(px(20.)).py(px(14.)).gap(px(10.));
+        let valid = details.is_ok() && client.is_ok();
         if let Ok(plan) = details {
             let h = plan.connection;
             let dest = if h.user.is_empty() {
@@ -414,6 +421,19 @@ impl Shell {
         }
         if let Ok(path) = client {
             body = body.child(field("Client", path.to_string_lossy().into_owned()));
+        }
+        let mut launches = self.history.iter().filter(|item| item.host == host);
+        if let Some(last) = launches.next() {
+            let count = launches.count() + 1;
+            let summary = if count == 1 {
+                last.local_time.clone()
+            } else {
+                format!("{}   ·   {count} in history", last.local_time)
+            };
+            body = body.child(field("Last launch", summary));
+        }
+        if valid {
+            body = body.child(self.probe_row(cx));
         }
         if saved {
             body = body.child(
@@ -442,8 +462,18 @@ impl Shell {
                     )),
             );
         }
-        body=body.child(div().text_size(px(12.)).line_height(px(18.)).text_color(rgb(if problem.is_some(){c.amber}else{c.muted}))
-            .child(problem.unwrap_or(if reconnect{"A new login replaces this pane’s old output. Check the current host settings above. Previous commands won’t run again."}else{"Verify any new host fingerprint. SSH stays connected when you quit Omassh. Use End session to disconnect."})));
+        let explanation = if reconnect {
+            "A new login replaces this pane’s old output. Check the current host settings above. Previous commands won’t run again."
+        } else {
+            "Verify new host fingerprints. Connect keeps the shell in Omassh across restarts. External opens a separate terminal and prompts there."
+        };
+        body = body.child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(rgb(if problem.is_some() { c.amber } else { c.muted }))
+                .child(problem.unwrap_or(explanation)),
+        );
         let action = if problem.is_some() && client.is_err() {
             self.button(
                 "open-ssh-check",
@@ -459,7 +489,7 @@ impl Shell {
                 .child(key("↵", c))
         };
         col()
-            .w(px(498.))
+            .w(px(530.))
             .child(
                 row()
                     .px(px(18.))
@@ -491,7 +521,13 @@ impl Shell {
                             }),
                     ),
             )
-            .child(body)
+            .child(
+                div()
+                    .id("review-body")
+                    .max_h(px(318.))
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .child(
                 row()
                     .h(px(52.))
@@ -512,6 +548,25 @@ impl Shell {
                         .child(icon(Icon::Edit))
                         .child("Edit host"),
                     )
+                    .when(valid && !reconnect, |d| {
+                        d.child(
+                            self.button("external", "Open in external terminal", Cmd::External, cx)
+                                .h(px(30.))
+                                .px(px(7.))
+                                .gap(px(6.))
+                                .text_color(rgb(c.muted))
+                                .child(icon(Icon::Detach))
+                                .child("External")
+                                .child(key(
+                                    if cfg!(target_os = "macos") {
+                                        "⌘ E"
+                                    } else {
+                                        "Ctrl E"
+                                    },
+                                    c,
+                                )),
+                        )
+                    })
                     .child(spacer())
                     .child(
                         self.button("review-cancel", "Cancel", Cmd::Dismiss, cx)

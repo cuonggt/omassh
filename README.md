@@ -3,7 +3,9 @@
 > **Desktop preview** · Run `./hack/desktop-deps.sh` once on macOS or Linux,
 > then `cargo run --locked -p omassh-app`. Save hosts, groups and credentials
 > locally, or [import your CLI database](docs/desktop.md#import-your-cli-database).
-> Choose a host to review the destination and [open an SSH session](docs/desktop.md#connect-with-openssh).
+> [Choose or generate a key](docs/desktop.md#private-keys), review the destination
+> and [check the port](docs/desktop.md#check-a-port) before opening SSH in Omassh
+> or an external terminal. Revisit launches in [connection history](docs/desktop.md#connection-history).
 > [Quit and reopen](docs/desktop.md#resume-your-workspace) to return to the same shells,
 > tabs and splits. [Search terminal output](docs/desktop.md#find-in-terminal) with
 > Cmd+F or Ctrl+Shift+F. Use **End SSH session** to disconnect.

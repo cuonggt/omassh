@@ -161,6 +161,7 @@ pub fn key(text: impl Into<SharedString>, c: Colors) -> Div {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    History,
     Search,
     Palette,
     Panel,
@@ -195,6 +196,7 @@ pub enum Icon {
 pub fn icon(kind: Icon) -> Svg {
     use Icon::*;
     let d = match kind {
+        History => "M3 4v6h6M3 10a9 9 0 1 1 1.5 7M12 7v5l3 2",
         Search => "M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0M15 15l6 6",
         Palette => "M9 9V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V9",
         Panel => "M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1M9 4v16",

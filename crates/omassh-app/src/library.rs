@@ -205,6 +205,8 @@ impl Shell {
     }
     fn publish(&mut self, next: Catalog, edit: Option<Id>, cx: &mut Context<Self>) {
         self.ws.catalog = next;
+        self.history
+            .retain(|item| self.ws.catalog.hosts.contains_key(&item.host));
         let next = &self.ws.catalog;
         if let Some(id) = edit {
             self.ws.collapsed.remove(&id);

@@ -211,6 +211,15 @@ impl Shell {
                 .child(icon(Icon::Term))
                 .child("SSH"),
             )
+            .when(!self.demo(), |bar| {
+                bar.child(self.tool(
+                    "history",
+                    "Connection history",
+                    Icon::History,
+                    Cmd::Show(Overlay::History),
+                    cx,
+                ))
+            })
             .child(self.tool(
                 "commands",
                 "Command palette",
@@ -1119,6 +1128,12 @@ impl Shell {
                     .child(self.button("cancel-end","Cancel",Cmd::Dismiss,cx).px(px(10.)).h(px(30.)).child("Cancel"))
                     .child(self.button("end-now","End session",Cmd::End(id),cx).px(px(10.)).h(px(30.)).bg(rgb(c.selected)).text_color(rgb(c.amber)).child("End session")))));
         }
+        if overlay == Overlay::ClearHistory {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.clear_history_dialog(cx)));
+        }
         if overlay == Overlay::Import {
             return base
                 .pt_0()
@@ -1135,6 +1150,7 @@ impl Shell {
             return base.child(frame.child(self.settings(cx)));
         }
         let (title, action) = match overlay {
+            Overlay::History => ("Search connection history", "Review"),
             Overlay::Commands => ("Search commands", "Run"),
             Overlay::Sessions => ("Find session by host, address or number", "Switch"),
             Overlay::SshHosts => ("Choose a host for SSH", "Review"),
@@ -1155,6 +1171,8 @@ impl Shell {
             body = body.child(div().p_4().text_color(rgb(c.dim)).child(
                 if overlay == Overlay::Sessions && self.ws.sessions.is_empty() {
                     "No sessions yet."
+                } else if overlay == Overlay::History && self.history.is_empty() {
+                    "No SSH launches yet. New connections will appear here."
                 } else {
                     "No results. Try a shorter search."
                 },
@@ -1218,6 +1236,7 @@ impl Shell {
                         .text_size(px(12.))
                         .text_color(rgb(c.dim))
                         .child(match overlay {
+                            Overlay::History => "Recent launches",
                             Overlay::Commands => title,
                             Overlay::Sessions => "Sessions",
                             Overlay::Credentials => "Credentials",
@@ -1230,6 +1249,23 @@ impl Shell {
                             }
                         })
                         .child(spacer())
+                        .when(
+                            overlay == Overlay::History && !self.history.is_empty(),
+                            |d| {
+                                d.child(
+                                    self.button(
+                                        "clear-history",
+                                        "Clear connection history",
+                                        Cmd::Show(Overlay::ClearHistory),
+                                        cx,
+                                    )
+                                    .px_2()
+                                    .h(px(24.))
+                                    .text_color(rgb(c.muted))
+                                    .child("Clear history"),
+                                )
+                            },
+                        )
                         .child(key("↑ ↓", c))
                         .child("Select")
                         .child(key("↵", c))
@@ -1252,8 +1288,10 @@ impl Render for Shell {
         };
         let c = self.prefs.colors();
         let focus = self
-            .terminal()
-            .filter(|_| self.overlay.is_none())
+            .keygen
+            .as_ref()
+            .and_then(keys::Generator::terminal)
+            .or_else(|| self.terminal().filter(|_| self.overlay.is_none()))
             .map(|t| t.read(cx).focus_handle())
             .unwrap_or_else(|| self.focus.clone());
         if !focus.is_focused(window) {
@@ -1453,7 +1491,9 @@ impl Render for Shell {
                 cx,
             ));
         content = content.child(footer);
-        if let Some(e) = &self.editor {
+        if let Some(generator) = &self.keygen {
+            content = content.child(self.keygen_modal(generator, cx));
+        } else if let Some(e) = &self.editor {
             content = content.child(self.editor_modal(e, w, h, cx));
         } else if let Some(o) = self.overlay
             && !matches!(o, Overlay::Find(_))
@@ -1471,7 +1511,9 @@ impl Render for Shell {
                     .items_center()
                     .justify_center()
                     .child(div().rounded_md().bg(rgb(c.raised)).px_4().py_2().child(
-                        if matches!(
+                        if self.handing_off {
+                            "Opening external terminal…"
+                        } else if matches!(
                             self.overlay,
                             Some(Overlay::Review(..) | Overlay::Recover(_))
                         ) {

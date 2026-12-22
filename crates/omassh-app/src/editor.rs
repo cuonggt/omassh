@@ -7,6 +7,8 @@ use crate::theme::*;
 pub enum FormAction {
     Save,
     AddCredential,
+    BrowseKey,
+    GenerateKey,
     Cancel,
     Toggle(Field),
     Choose(usize),
@@ -38,6 +40,7 @@ impl Shell {
 
     pub fn form_action(&mut self, action: FormAction, cx: &mut Context<Self>) {
         use FormAction::*;
+        self.key_task = None;
         let Some(e) = &mut self.editor else { return };
         self.marked = None;
         let data = &self.ws.catalog;
@@ -48,6 +51,7 @@ impl Shell {
             }
             Cancel if e.picker.is_some() => e.picker = None,
             Cancel => return self.dispatch(Cmd::Dismiss, cx),
+            BrowseKey | GenerateKey => return self.choose_key(action == GenerateKey, cx),
             AddCredential => {
                 let mut child = Editor::new(data, Kind::Credential, None);
                 let name = e.value(Field::Credential);
@@ -101,6 +105,9 @@ impl Shell {
                         .unwrap_or(0);
                     e.picker = Some(current);
                     self.picker.scroll_to_item(current);
+                    if f == Field::Key {
+                        self.scan_keys(cx);
+                    }
                 }
             }
             Choose(i) => e.choose(data, i),
@@ -140,6 +147,10 @@ impl Shell {
             }
         } else if key == "escape" {
             Cancel
+        } else if shortcut && key == "o" && field == Field::Key {
+            BrowseKey
+        } else if (shortcut || m.control) && key == "g" && field == Field::Key {
+            GenerateKey
         } else if shortcut && key == "n" && field == Field::Credential {
             AddCredential
         } else if shortcut && (key == "s" || key == "enter") {
@@ -452,6 +463,48 @@ impl Shell {
         {
             caption = caption.child(div().text_color(rgb(c.green)).child("· New group"));
         }
+        if f == Field::Key {
+            caption = caption
+                .child(spacer())
+                .child(
+                    self.button(
+                        "browse-key",
+                        "Browse for private key",
+                        Cmd::Form(FormAction::BrowseKey),
+                        cx,
+                    )
+                    .px(px(4.))
+                    .text_color(rgb(c.blue))
+                    .child(if active && !compact {
+                        if cfg!(target_os = "macos") {
+                            "Browse  ⌘O"
+                        } else {
+                            "Browse  Ctrl O"
+                        }
+                    } else {
+                        "Browse"
+                    }),
+                )
+                .child(
+                    self.button(
+                        "generate-key",
+                        "Generate Ed25519 key",
+                        Cmd::Form(FormAction::GenerateKey),
+                        cx,
+                    )
+                    .px(px(4.))
+                    .text_color(rgb(c.blue))
+                    .child(if active && !compact {
+                        if cfg!(target_os = "macos") {
+                            "Generate  ⌘G"
+                        } else {
+                            "Generate  Ctrl G"
+                        }
+                    } else {
+                        "Generate"
+                    }),
+                );
+        }
         field = field.child(caption);
         if f == Field::Method {
             let mut selector = row()
@@ -619,6 +672,8 @@ impl Shell {
             for (i, value) in options.iter().enumerate() {
                 let selected = if e.focus == Field::Tags {
                     tags.iter().any(|tag| catalog::same(tag, value))
+                } else if e.focus == Field::Key {
+                    e.value(e.focus) == value
                 } else {
                     catalog::same(e.value(e.focus), value)
                 };

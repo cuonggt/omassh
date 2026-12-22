@@ -6,7 +6,13 @@ impl Shell {
     fn edit_selected(&self, cx: &App) -> Option<Cmd> {
         if matches!(
             self.overlay,
-            Some(Overlay::Hosts | Overlay::New | Overlay::SshHosts | Overlay::Sessions)
+            Some(
+                Overlay::Hosts
+                    | Overlay::History
+                    | Overlay::New
+                    | Overlay::SshHosts
+                    | Overlay::Sessions
+            )
         ) {
             match self.choices(cx).get(self.choice)?.cmd {
                 Cmd::Focus(id) => Some(Cmd::Edit(Kind::Host, Some(self.ws.sessions[&id].host))),
@@ -20,6 +26,9 @@ impl Shell {
         }
     }
     fn field(&mut self) -> Option<&mut String> {
+        if self.keygen.is_some() {
+            return None;
+        }
         match self.overlay {
             Some(Overlay::Editor) => {
                 let e = self.editor.as_mut()?;
@@ -34,6 +43,7 @@ impl Shell {
                 | Overlay::Diagnostics
                 | Overlay::Review(..)
                 | Overlay::Recover(_)
+                | Overlay::ClearHistory
                 | Overlay::Disconnect(_),
             ) => None,
             None if !self.demo() || self.terminal().is_some() => None,
@@ -77,6 +87,28 @@ impl Shell {
             window.prevent_default();
             return;
         }
+        if let Some(generator) = &self.keygen {
+            if key == "escape" || key == "w" && shortcut || key == "enter" && generator.done() {
+                self.dispatch(Dismiss, cx);
+                cx.stop_propagation();
+                window.prevent_default();
+            } else if key == "c" && m.secondary(cx) && generator.done() {
+                self.dispatch(CopyPublicKey, cx);
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+            return;
+        }
+        if self.overlay == Some(ClearHistory) {
+            match key {
+                "escape" => self.dispatch(Show(History), cx),
+                "enter" if m.secondary(cx) => self.dispatch(EraseHistory, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.overlay == Some(Import) {
             match key {
                 "escape" => self.dispatch(Dismiss, cx),
@@ -97,6 +129,8 @@ impl Shell {
         }
         if let Some(dialog @ (Review(..) | Recover(_) | Disconnect(_))) = self.overlay {
             match (key, dialog) {
+                ("p", Review(..) | Recover(_)) if !m.secondary(cx) => self.dispatch(Probe, cx),
+                ("e", Review(..)) if m.secondary(cx) => self.dispatch(External, cx),
                 ("enter", Review(..) | Recover(_)) if m.secondary(cx) => {
                     self.dispatch(SavedLogin, cx)
                 }
@@ -177,6 +211,15 @@ impl Shell {
             "g" if shortcut && !mac => Some(Edit(Kind::Group, None)),
             "n" if shortcut => Some(Edit(Kind::Host, None)),
             "o" if shortcut && m.shift => Some(Show(SshHosts)),
+            "y" if shortcut && !self.demo() => Some(Show(History)),
+            "backspace"
+                if m.secondary(cx)
+                    && m.shift
+                    && self.overlay == Some(History)
+                    && !self.history.is_empty() =>
+            {
+                Some(Show(ClearHistory))
+            }
             "s" if shortcut && m.shift => Some(Show(Sessions)),
             "i" if shortcut && m.shift => Some(Show(Diagnostics)),
             "l" if shortcut && m.shift => Some(Show(Credentials)),
@@ -345,7 +388,7 @@ impl EntityInputHandler for Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving {
+        if self.saving || self.keygen.is_some() {
             return;
         }
         let replace = r.or(self.marked.take());
