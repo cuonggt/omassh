@@ -487,6 +487,23 @@ mod tests {
                 for item in ["BatchMode", "prod_ed25519", "IdentityFile"] {
                     assert!(!bytes.contains(item))
                 }
+                let version = || {
+                    let bytes = std::fs::read(dir.path().join("workspace.json")).unwrap();
+                    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"].clone()
+                };
+                assert_eq!(version(), 2);
+                let mut file = WorkspaceFile::open(dir.path(), &mut s.ws).unwrap();
+                s.ws.spaces.active = s.ws.spaces.set_name(None, "Tunnels").unwrap();
+                file.save(&s.ws).unwrap();
+                drop(file);
+                assert_eq!(version(), 3);
+                let mut file = WorkspaceFile::open(dir.path(), &mut s.ws).unwrap();
+                assert_eq!(s.ws.space().name, "Tunnels");
+                assert!(file.tunnels[&id].endpoint == endpoint);
+                s.ws.spaces.remove(1).unwrap();
+                file.save(&s.ws).unwrap();
+                drop(file);
+                assert_eq!(version(), 2);
                 s.resume = Some(WorkspaceFile::open(dir.path(), &mut s.ws).unwrap());
                 assert_eq!(s.tunnel_state(id), TunnelState::Failed(Failure::Port));
                 assert!(s.held_tunnel(id).unwrap().endpoint == endpoint);

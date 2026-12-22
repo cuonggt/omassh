@@ -18,6 +18,7 @@ mod probe;
 mod resume;
 mod sessions;
 mod snippets;
+mod spaces;
 use omassh_terminal::holder::State;
 mod theme;
 mod tunnel_ui;
@@ -36,6 +37,7 @@ actions!(omassh, [Quit]);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Overlay {
+    Spaces(spaces::Page),
     Activity,
     Hosts,
     New,
@@ -63,6 +65,7 @@ enum Overlay {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
+    Space(spaces::Action),
     ActivityAction(activity::Action),
     Show(Overlay),
     RefreshSsh,
@@ -137,6 +140,7 @@ struct Shell {
     reachability: Option<probe::Status>,
     handing_off: bool,
     saving: bool,
+    guard_enter: bool,
     resume: Option<resume::WorkspaceFile>,
     resume_warning: Option<&'static str>,
     ending: std::collections::HashSet<Id>,
@@ -203,6 +207,7 @@ impl Shell {
             reachability: None,
             handing_off: false,
             saving: false,
+            guard_enter: false,
             terminals: HashMap::new(),
             #[cfg(test)]
             test_config: None,
@@ -305,6 +310,9 @@ impl Shell {
         }
         if self.keygen.is_some() {
             return self.keygen_action(cmd, cx);
+        }
+        if let Space(action) = cmd {
+            return self.space_action(action, cx);
         }
         if let ActivityAction(action) = cmd {
             return self.activity_action(action, cx);
@@ -412,9 +420,10 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            ActivityAction(_) | Snip(_) | IncludeSnippets | File(_) | SelectTunnel(_)
-            | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey | External
-            | Probe | SavedLogin | ChooseDatabase | ApplyImport | Step(_) | SaveName(_) => {
+            Space(_) | ActivityAction(_) | Snip(_) | IncludeSnippets | File(_)
+            | SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey
+            | External | Probe | SavedLogin | ChooseDatabase | ApplyImport | Step(_)
+            | SaveName(_) => {
                 unreachable!()
             }
             EraseHistory => self.erase_history(previous),
@@ -453,6 +462,7 @@ impl Shell {
                     self.preview_import(library::legacy_path(), cx);
                 }
                 match o {
+                    Overlay::Spaces(page) => self.prepare_spaces(page),
                     Overlay::Find(id) if self.terminals.contains_key(&id) => {
                         self.ws.focus(id);
                         self.query = self.ws.sessions[&id].last_find.clone();
@@ -468,7 +478,7 @@ impl Shell {
                     _ => (),
                 }
                 self.overlay = Some(o);
-                self.picker.scroll_to_item(0);
+                self.picker.scroll_to_item(self.choice);
             }
             Dismiss if matches!(previous, Some(Overlay::TunnelReview(_))) => {
                 self.overlay = Some(Overlay::Tunnels)
@@ -517,6 +527,7 @@ impl Shell {
                     .iter()
                     .filter(|(id, t)| {
                         self.ws.sessions[id].host == host
+                            && self.ws.available_here(**id)
                             && matches!(t.read(cx).state, State::Live | State::Attaching)
                     })
                     .map(|(&id, _)| id)
@@ -588,7 +599,7 @@ impl Shell {
             self.checkpoint();
         }
         self.mark_read();
-        self.tabs.scroll_to_item(self.ws.current);
+        self.tabs.scroll_to_item(self.ws.space().current);
         cx.notify();
     }
     fn active_mut(&mut self) -> Option<&mut mock::Session> {
@@ -667,6 +678,41 @@ impl Shell {
                 I::Term,
                 Show(SshHosts),
             );
+            add(
+                "Switch space",
+                key("⇧ ⌘ Space", "Ctrl Shift Space"),
+                I::Layers,
+                spaces::Page::Browse.show(),
+            );
+            add("New space", "", I::Plus, spaces::Page::New(None).show());
+            add(
+                "Rename current space",
+                "",
+                I::Edit,
+                spaces::Page::Rename(self.ws.spaces.active).show(),
+            );
+            if let Some(id) = self.ws.active() {
+                add(
+                    "Move tab to space",
+                    "",
+                    I::Layers,
+                    spaces::Page::Move(id).show(),
+                );
+            }
+            if self.ws.spaces.items.len() > 1 {
+                add(
+                    "Previous space",
+                    key("⇧ ⌘ [", "Ctrl Shift ["),
+                    I::Left,
+                    Space(spaces::Action::Cycle(true)),
+                );
+                add(
+                    "Next space",
+                    key("⇧ ⌘ ]", "Ctrl Shift ]"),
+                    I::Right,
+                    Space(spaces::Action::Cycle(false)),
+                );
+            }
             add(
                 "Toggle sidebar",
                 key("⌘ B", "Ctrl Shift B"),
@@ -782,7 +828,12 @@ impl Shell {
                     I::SplitDown,
                     Split(Axis::Down),
                 );
-                if self.ws.tabs[self.ws.current].layout.ids().len() > 1 {
+                if self.ws.space().tabs[self.ws.space().current]
+                    .layout
+                    .ids()
+                    .len()
+                    > 1
+                {
                     add(
                         "Zoom or restore pane",
                         key("⇧ ⌘ Enter", "Ctrl Shift Enter"),

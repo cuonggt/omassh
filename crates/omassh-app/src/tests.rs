@@ -34,13 +34,15 @@ fn the_palette_dispatches_a_split_then_the_keyboard_zooms_and_detaches_it(cx: &m
         "ctrl-shift-p"
     });
     cx.simulate_keystrokes("s p l i t d enter");
-    shell.read_with(cx, |s, _| assert_eq!(s.ws.tabs[0].layout.ids(), [1, 4]));
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.ws.space().tabs[0].layout.ids(), [1, 4])
+    });
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-shift-enter"
     } else {
         "ctrl-shift-enter"
     });
-    shell.read_with(cx, |s, _| assert!(s.ws.tabs[0].zoom));
+    shell.read_with(cx, |s, _| assert!(s.ws.space().tabs[0].zoom));
     cx.simulate_keystrokes("escape");
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-w"
@@ -81,7 +83,7 @@ fn a_second_host_can_join_the_tab_without_changing_the_first_shell(cx: &mut Test
     click(cx, "Find host or session");
     cx.simulate_keystrokes("r e d i s shift-enter");
     shell.read_with(cx, |s, _| {
-        assert_eq!(s.ws.tabs[0].layout.ids(), [1, 4]);
+        assert_eq!(s.ws.space().tabs[0].layout.ids(), [1, 4]);
         assert_eq!(s.ws.host(), Some(1));
     });
     cx.simulate_keystrokes("h e l p enter");
@@ -112,17 +114,19 @@ fn clicking_the_split_and_close_buttons_does_not_send_a_click_to_the_tab_behind(
 ) {
     let (shell, cx) = cx.add_window_view(Shell::new);
     click(cx, "Split down");
-    shell.read_with(cx, |s, _| assert_eq!(s.ws.tabs[0].layout.ids(), [1, 4]));
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.ws.space().tabs[0].layout.ids(), [1, 4])
+    });
     click(cx, "Detach session");
     shell.read_with(cx, |s, _| {
-        assert_eq!(s.ws.tabs[0].layout.ids().len(), 1);
+        assert_eq!(s.ws.space().tabs[0].layout.ids().len(), 1);
         assert_eq!(s.ws.sessions.len(), 4)
     });
     click(cx, "New session");
     cx.simulate_keystrokes("s t u d i o enter");
     shell.read_with(cx, |s, _| assert_eq!(s.ws.host(), Some(8)));
     click(cx, "Detach tab");
-    shell.read_with(cx, |s, _| assert_eq!(s.ws.tabs.len(), 3));
+    shell.read_with(cx, |s, _| assert_eq!(s.ws.space().tabs.len(), 3));
     click(cx, "Command palette");
     cx.simulate_keystrokes("z z z z enter");
     shell.read_with(cx, |s, _| assert_eq!(s.overlay, Some(Overlay::Commands)));

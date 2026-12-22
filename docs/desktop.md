@@ -382,6 +382,42 @@ Escape closes the bar and returns keyboard input to the shell. The search
 is local and separate from the text selection. Search terms stay in memory
 for the session in this window and are omitted from the saved workspace.
 
+## Saved spaces
+
+Use a space for a project, environment or task. Each space remembers its
+tabs, split sizes, zoom and focused pane. Existing layouts open in **Default**.
+Hosts, groups, credentials, snippets and tunnels are shared across the profile.
+Spaces organize your view. They provide no access restrictions.
+
+Click the layers button in the title bar or press **Cmd+Shift+Space** on
+macOS or **Ctrl+Shift+Space** elsewhere. Type to filter, then use the arrow
+keys or click a row to preview its selected tab and split layout. The blue
+outline shows the focused pane. A blue dot marks unread output. Press
+**Enter** to switch or **Escape** to go back.
+
+| In the Spaces picker | macOS | Linux and Windows |
+|---|---|---|
+| Create an empty space | Cmd+N | Ctrl+N |
+| Rename the highlighted space | Cmd+E | Ctrl+E |
+| Move the current tab and all its panes | Cmd+T | Ctrl+T |
+| Review removing the highlighted space | Cmd+Shift+Backspace | Ctrl+Shift+Backspace |
+| Confirm removal | Cmd+Enter | Ctrl+Enter |
+
+- Give each space a unique name up to 64 characters long. Press **Enter**
+  to save. Names ignore case when checking for duplicates.
+- When moving a tab, choose a destination or create a space from the move
+  picker. You follow the tab to its new home with the same pane focused.
+- Removing a space keeps all sessions open. Its tabs move to the space
+  named in the confirmation. For an inactive space this is your current
+  space. For the active space this is its previous neighbor, or the next
+  one if it is first. The last space cannot be removed.
+
+The sidebar lists sessions in the current space and detached sessions.
+Selecting a host here can reuse one of these sessions. To go directly to
+another space's shell, search **Sessions** by space name or session label.
+Choosing a detached session adds it to the current space. [Activity](#activity)
+can also take you across spaces and back.
+
 ## Resume your workspace
 
 Close the window or quit Omassh. When you reopen the same desktop profile,
@@ -437,8 +473,10 @@ check folder permissions and keep the original file for recovery.
 
 A catalog containing snippets requires a version 3 reader. Without snippets
 it requires version 2 if it has tunnel rules, or version 1 otherwise. The
-workspace requires version 2 while tracking live or failed tunnels. To try
-an older preview, use a separate profile or a compatible backup.
+workspace file uses its own version. Multiple spaces or a single space
+renamed from **Default** require workspace version 3. Keeping just **Default**
+writes version 1, or version 2 while tracking live or failed tunnels.
+To try an older preview, use a separate profile or a compatible backup.
 
 ## Check OpenSSH
 
@@ -517,6 +555,8 @@ shows the focused pane until there is room again.
 | Settings | Cmd+, | Ctrl+, |
 | OpenSSH diagnostics | Cmd+Shift+I | Ctrl+Shift+I |
 | Check again in diagnostics | Cmd+R | Ctrl+R |
+| Switch space | Cmd+Shift+Space | Ctrl+Shift+Space |
+| Previous or next space | Cmd+Shift+[ or Cmd+Shift+] | Ctrl+Shift+[ or Ctrl+Shift+] |
 | Switch tab | Cmd+1…9 | Ctrl+1…9 |
 | Next or previous tab | Ctrl+Tab or Ctrl+Shift+Tab | Ctrl+Tab or Ctrl+Shift+Tab |
 | Split current host right | Cmd+D | Ctrl+Shift+D |
@@ -659,6 +699,8 @@ SSH execution, mixed exit codes, stderr, output limits and cancellation
 with queued hosts. The interactive test also checks paste without submission
 and an Activity round trip to a detached terminal. GPUI tests cover selection
 as runs finish, pending overwrites, stale clicks and zoomed pane focus.
+Spaces tests exercise keyboard navigation, moving split tabs, failed saves,
+returning to empty spaces, older layouts and invalid session placements.
 
 ```sh
 cargo test --locked -p omassh-core the_go_writer -- --ignored
@@ -738,3 +780,8 @@ Files and Snippets share the OpenSSH process setup and direct password
 check in `background.rs`. The Activity panel in `omassh-app/src/activity`
 reads these managers and the existing tunnel and session state. It keeps
 only the current selection and return destination for navigation.
+
+The Spaces picker in `omassh-app/src/spaces` previews layouts without
+mounting extra terminal views. `workspace/spaces.rs` owns tab placement.
+`resume.rs` validates the complete layout across all spaces before restoring
+the shared session registry.

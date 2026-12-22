@@ -1,7 +1,7 @@
-//! The profile owns one layout. The detached processes own the PTYs.
+//! The profile owns the layouts of all spaces. The detached processes own the PTYs.
 //! Never serialize a terminal buffer, login secret, command or launch plan.
 use super::{Axis, Id, Settings, Shell, Workspace, catalog, library, mock};
-use crate::workspace::{Layout, Tab};
+use crate::workspace::{Layout, Spaces, Tab};
 use gpui::{AppContext, Context};
 use omassh_terminal::{
     TerminalView,
@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const VERSION: u32 = 1;
+const SPACES_VERSION: u32 = 3;
 const INVALID: &str = "Cannot restore workspace.json. The original file was kept.";
 const WRITE_ERROR: &str = "Cannot save workspace. Check folder permissions before quitting.";
 
@@ -34,14 +34,40 @@ struct Saved {
     sessions: BTreeMap<Id, SavedSession>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tunnels: BTreeMap<Id, crate::tunnels::Held>,
-    tabs: Vec<Tab>,
-    current: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tabs: Option<Vec<Tab>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spaces: Option<Spaces>,
     collapsed: Vec<Id>,
     serial: Id,
 }
 
 impl Saved {
-    fn valid(&self, ws: &Workspace) -> bool {
+    // Keep single Default layouts readable by earlier builds. Never write
+    // a second copy of a tab tree that could disagree with the real one.
+    fn take_spaces(&mut self) -> Option<Spaces> {
+        match (
+            self.version,
+            self.tabs.take(),
+            self.current.take(),
+            self.spaces.take(),
+        ) {
+            (1 | 2, Some(tabs), Some(current), None)
+                if (self.version == 1) == self.tunnels.is_empty() =>
+            {
+                let mut spaces = Spaces::default();
+                spaces.current_mut().tabs = tabs;
+                spaces.current_mut().current = current;
+                Some(spaces)
+            }
+            (SPACES_VERSION, None, None, Some(spaces)) => Some(spaces),
+            _ => None,
+        }
+    }
+
+    fn valid(&self, ws: &Workspace, spaces: &Spaces) -> bool {
         fn valid_split(layout: &Layout, keys: &mut HashSet<Id>, serial: Id) -> bool {
             match layout {
                 Layout::Leaf(_) => true,
@@ -63,13 +89,12 @@ impl Saved {
         let mut endpoints = HashSet::new();
         let mut panes = HashSet::new();
         let mut keys = HashSet::new();
-        self.version == if self.tunnels.is_empty() { VERSION } else { 2 }
+        spaces.valid()
             && self.tunnels.iter().all(|(id, held)| {
                 ws.catalog.tunnels.contains_key(id)
                     && ws.catalog.hosts.contains_key(&held.host)
                     && endpoints.insert(&held.endpoint)
             })
-            && self.current < self.tabs.len().max(1)
             && self.serial < usize::MAX / 2
             && self.sessions.iter().all(|(id, s)| {
                 (1..=self.serial).contains(id)
@@ -77,15 +102,19 @@ impl Saved {
                     && ws.catalog.hosts.contains_key(&s.host)
                     && endpoints.insert(&s.endpoint)
             })
-            && self.tabs.iter().all(|tab| {
-                let ids = tab.layout.ids();
-                ids.contains(&tab.focus)
-                    && (!tab.zoom || ids.len() > 1)
-                    && ids
-                        .iter()
-                        .all(|id| self.sessions.contains_key(id) && panes.insert(*id))
-                    && valid_split(&tab.layout, &mut keys, self.serial)
-            })
+            && spaces
+                .items
+                .iter()
+                .flat_map(|space| &space.tabs)
+                .all(|tab| {
+                    let ids = tab.layout.ids();
+                    ids.contains(&tab.focus)
+                        && (!tab.zoom || ids.len() > 1)
+                        && ids
+                            .iter()
+                            .all(|id| self.sessions.contains_key(id) && panes.insert(*id))
+                        && valid_split(&tab.layout, &mut keys, self.serial)
+                })
     }
 }
 
@@ -129,13 +158,13 @@ impl WorkspaceFile {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(file),
             _ => return Err(INVALID),
         };
-        let saved: Saved = serde_json::from_slice(&file.last).map_err(|_| INVALID)?;
-        if !saved.valid(ws) {
+        let mut saved: Saved = serde_json::from_slice(&file.last).map_err(|_| INVALID)?;
+        let spaces = saved.take_spaces().ok_or(INVALID)?;
+        if !saved.valid(ws, &spaces) {
             return Err(INVALID);
         }
         file.tunnels = saved.tunnels;
-        ws.tabs = saved.tabs;
-        ws.current = saved.current;
+        ws.spaces = spaces;
         ws.serial = saved.serial;
         ws.collapsed = saved
             .collapsed
@@ -154,11 +183,19 @@ impl WorkspaceFile {
     pub(super) fn save(&mut self, ws: &Workspace) -> io::Result<()> {
         let mut collapsed: Vec<_> = ws.collapsed.iter().copied().collect();
         collapsed.sort_unstable();
+        let legacy = ws.spaces.is_default();
         let saved = Saved {
-            version: if self.tunnels.is_empty() { VERSION } else { 2 },
+            version: if !legacy {
+                SPACES_VERSION
+            } else if self.tunnels.is_empty() {
+                1
+            } else {
+                2
+            },
             tunnels: self.tunnels.clone(),
-            tabs: ws.tabs.clone(),
-            current: ws.current,
+            tabs: legacy.then(|| ws.space().tabs.clone()),
+            current: legacy.then_some(ws.space().current),
+            spaces: (!legacy).then(|| ws.spaces.clone()),
             collapsed,
             serial: ws.serial,
             sessions: self
@@ -204,7 +241,7 @@ impl Shell {
             }
             Ok(file) => {
                 self.resume = Some(file);
-                self.tabs.scroll_to_item(self.ws.current);
+                self.tabs.scroll_to_item(self.ws.space().current);
                 for id in self.ws.sessions.keys().copied().collect::<Vec<_>>() {
                     self.attach_session(id, false, cx);
                 }
@@ -264,7 +301,7 @@ impl Shell {
             .resume
             .as_mut()
             .ok_or(self.resume_warning.unwrap_or(WRITE_ERROR))?;
-        let previous = (self.ws.tabs.clone(), self.ws.current);
+        let previous = self.ws.space().clone();
         // An explicit reconnect replaces just this pane. Keep its old
         // record intact until the new capability is saved and launched.
         let mut old = None;
@@ -301,7 +338,7 @@ impl Shell {
             file.handles.remove(&id);
             self.ws.sessions.remove(&id);
         }
-        (self.ws.tabs, self.ws.current) = previous;
+        *self.ws.space_mut() = previous;
         self.checkpoint();
         Err(error)
     }
@@ -382,8 +419,8 @@ mod tests {
         let detached = add(&mut ws, &mut file, 4, None);
         ws.detach(detached);
         ws.focus(top);
-        ws.tabs[1].layout.resize(top, 0.33);
-        ws.tabs[1].layout.resize(bottom, 0.61);
+        ws.space_mut().tabs[1].layout.resize(top, 0.33);
+        ws.space_mut().tabs[1].layout.resize(bottom, 0.61);
         ws.zoom();
         ws.collapsed.insert(mock::EUROPE);
         ws.sessions.get_mut(&left).unwrap().input = "never serialize command input".into();
@@ -408,14 +445,14 @@ mod tests {
         let loaded = WorkspaceFile::open(tmp.path(), &mut restored).unwrap();
         assert!(loaded.handles == handles);
         assert_eq!(restored.active(), Some(top));
-        assert_eq!(restored.current, 1);
-        assert!(restored.tabs[1].zoom);
-        assert_eq!(restored.tabs[1].layout.ids(), [left, top, bottom]);
+        assert_eq!(restored.space().current, 1);
+        assert!(restored.space().tabs[1].zoom);
+        assert_eq!(restored.space().tabs[1].layout.ids(), [left, top, bottom]);
         assert_eq!(
-            serde_json::to_string(&restored.tabs).unwrap(),
-            serde_json::to_string(&ws.tabs).unwrap()
+            serde_json::to_string(&restored.space().tabs).unwrap(),
+            serde_json::to_string(&ws.space().tabs).unwrap()
         );
-        assert_eq!(restored.location(hidden), Some(0));
+        assert_eq!(restored.location(hidden), Some((0, 0)));
         assert_eq!(restored.location(detached), None);
         assert_eq!(restored.collapsed, ws.collapsed);
         assert_eq!(restored.sessions[&left].connection.name, "worker-02");
@@ -428,6 +465,107 @@ mod tests {
             restored.open_ssh(0, restored.catalog.connect(0), None),
             detached + 1
         );
+    }
+
+    #[test]
+    fn older_tabs_upgrade_and_spaces_restore_every_layout_and_endpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("workspace.json");
+        let mut old = workspace();
+        let mut file = WorkspaceFile::open(tmp.path(), &mut old).unwrap();
+        add(&mut old, &mut file, 0, None);
+        let right = add(&mut old, &mut file, 1, Some(Axis::Right));
+        let bottom = add(&mut old, &mut file, 2, Some(Axis::Down));
+        old.focus(right);
+        old.space_mut().tabs[0].layout.resize(bottom, 0.39);
+        old.zoom();
+        let detached = add(&mut old, &mut file, 3, None);
+        old.detach(detached);
+        file.save(&old).unwrap();
+        drop(file);
+        let original = fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Saved>(&original).unwrap().version,
+            1
+        );
+
+        let mut ws = workspace();
+        let mut file = WorkspaceFile::open(tmp.path(), &mut ws).unwrap();
+        assert!(ws.spaces.is_default());
+        file.save(&ws).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        ws.spaces.active = ws.spaces.set_name(None, "Staging").unwrap();
+        let first = add(&mut ws, &mut file, 0, None);
+        add(&mut ws, &mut file, 1, None);
+        ws.focus(first);
+        ws.spaces.set_name(None, "Empty").unwrap();
+        ws.sessions.get_mut(&right).unwrap().input = "private draft".into();
+        let endpoints = file.handles.clone();
+        file.save(&ws).unwrap();
+        drop(file);
+        let data = fs::read_to_string(&path).unwrap();
+        assert!(!data.contains("private draft"));
+        let saved: Saved = serde_json::from_str(&data).unwrap();
+        assert_eq!(saved.version, 3);
+        assert!(saved.tabs.is_none() && saved.current.is_none());
+
+        let mut reopened = workspace();
+        let mut file = WorkspaceFile::open(tmp.path(), &mut reopened).unwrap();
+        assert!(file.handles == endpoints);
+        assert_eq!(reopened.active(), Some(first));
+        assert_eq!(reopened.location(detached), None);
+        assert_eq!(
+            serde_json::to_value(&reopened.spaces).unwrap(),
+            serde_json::to_value(&ws.spaces).unwrap()
+        );
+        reopened.spaces.active = 0;
+        assert_eq!(reopened.active(), Some(right));
+        assert!(reopened.space().tabs[0].zoom);
+        reopened.spaces.remove(2).unwrap();
+        reopened.spaces.remove(1).unwrap();
+        file.save(&reopened).unwrap();
+        let saved: Saved = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.tabs.unwrap().len(), 3);
+        assert!(saved.spaces.is_none());
+    }
+
+    #[test]
+    fn invalid_inactive_spaces_and_duplicate_placements_never_partially_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ws = workspace();
+        let mut file = WorkspaceFile::open(tmp.path(), &mut ws).unwrap();
+        add(&mut ws, &mut file, 0, None);
+        ws.spaces.active = ws.spaces.set_name(None, "On call").unwrap();
+        add(&mut ws, &mut file, 1, None);
+        file.save(&ws).unwrap();
+        drop(file);
+        let path = tmp.path().join("workspace.json");
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        use serde_json::json;
+        for (field, replacement) in [
+            ("/spaces/active", json!(2)),
+            ("/spaces/items/0/current", json!(1)),
+            ("/spaces/items/0/name", json!("on CALL")),
+            ("/spaces/items/0/name", json!(" ")),
+            (
+                "/spaces/items/0/tabs",
+                saved["spaces"]["items"][1]["tabs"].clone(),
+            ),
+            ("/version", json!(2)),
+        ] {
+            let mut broken = saved.clone();
+            *broken.pointer_mut(field).unwrap() = replacement;
+            let bytes = serde_json::to_vec(&broken).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let mut fresh = workspace();
+            assert!(matches!(
+                WorkspaceFile::open(tmp.path(), &mut fresh),
+                Err(INVALID)
+            ));
+            assert!(fresh.spaces.is_default() && fresh.sessions.is_empty());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
     }
 
     #[test]
@@ -464,7 +602,7 @@ mod tests {
                 WorkspaceFile::open(tmp.path(), &mut next).err(),
                 Some(INVALID)
             );
-            assert!(next.tabs.is_empty() && next.sessions.is_empty());
+            assert!(next.space().tabs.is_empty() && next.sessions.is_empty());
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
     }
@@ -488,7 +626,7 @@ mod tests {
                 |_, _| false,
             );
             assert!(launch.is_err());
-            assert_eq!(s.ws.tabs[0].layout.ids(), [id]);
+            assert_eq!(s.ws.space().tabs[0].layout.ids(), [id]);
             assert_eq!(s.ws.active(), Some(id));
             assert_eq!(s.ws.sessions.len(), 1);
             s.resume.as_mut().unwrap().profile = tmp.path().join("missing");
@@ -512,10 +650,10 @@ mod tests {
             let left = add(&mut s.ws, &mut file, 0, None);
             let id = add(&mut s.ws, &mut file, 1, Some(Axis::Right));
             s.ws.sessions.get_mut(&id).unwrap().name = "Jobs".into();
-            s.ws.tabs[0].layout.resize(id, 0.4);
+            s.ws.space_mut().tabs[0].layout.resize(id, 0.4);
             s.ws.zoom();
             let previous = file.handles[&id].clone();
-            let pane = serde_json::to_string(&s.ws.tabs).unwrap();
+            let pane = serde_json::to_string(&s.ws.space().tabs).unwrap();
             file.save(&s.ws).unwrap();
             s.resume = Some(file);
             s.ws.catalog.hosts.get_mut(&1).unwrap().name = "replacement".into();
@@ -532,8 +670,8 @@ mod tests {
             assert_eq!(s.ws.sessions[&id].connection.name, "replacement");
             assert_eq!(s.ws.sessions[&id].title(), "Jobs");
             assert!(s.resume.as_ref().unwrap().handles[&id] != previous);
-            assert_eq!(s.ws.tabs[0].layout.ids(), [left, id]);
-            assert_eq!(serde_json::to_string(&s.ws.tabs).unwrap(), pane);
+            assert_eq!(s.ws.space().tabs[0].layout.ids(), [left, id]);
+            assert_eq!(serde_json::to_string(&s.ws.space().tabs).unwrap(), pane);
         });
     }
 

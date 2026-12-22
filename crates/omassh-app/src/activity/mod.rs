@@ -126,12 +126,12 @@ pub struct Panel {
     detail: ScrollHandle,
     from_files: bool,
     jump: Option<Jump>,
-    pub guard_enter: bool,
 }
 #[derive(Clone, Copy)]
 struct Jump {
     source: Source,
     origin: Option<Id>,
+    origin_space: usize,
     detached: bool,
     from_files: bool,
 }
@@ -277,7 +277,10 @@ impl Shell {
             feed.add(Source::Session(id), priority, label, || {
                 let h = &session.connection;
                 let mut subtitle = format!("Session #{id}");
-                if let Some(i) = location {
+                if let Some((space, i)) = location {
+                    if self.ws.spaces.items.len() > 1 {
+                        subtitle.push_str(&format!(" · {}", self.ws.spaces.items[space].name));
+                    }
                     subtitle.push_str(&format!(" · Tab {}", i + 1));
                 } else if priority != Detached {
                     subtitle.push_str(" · Detached");
@@ -377,6 +380,7 @@ impl Shell {
         let jump = Jump {
             source,
             origin: self.ws.active(),
+            origin_space: self.ws.spaces.active,
             detached: matches!(source,Source::Session(id) if self.ws.location(id).is_none()),
             from_files: self.activity.from_files,
         };
@@ -416,10 +420,13 @@ impl Shell {
             // Only undo the tab created by our jump. Never collapse a split
             // the user made, resurrect a closed pane or end a remote shell.
             if jump.detached
-                && let Some(i) = self.ws.location(id)
-                && matches!(self.ws.tabs[i].layout, Layout::Leaf(_))
+                && let Some((space, i)) = self.ws.location(id)
+                && matches!(self.ws.spaces.items[space].tabs[i].layout, Layout::Leaf(_))
             {
                 self.ws.detach(id);
+            }
+            if jump.origin_space < self.ws.spaces.items.len() {
+                self.ws.spaces.active = jump.origin_space;
             }
             if let Some(origin) = jump.origin
                 && self.ws.location(origin).is_some()
@@ -473,7 +480,7 @@ impl Shell {
             "enter" if !e.is_held => {
                 if let Some(source) = self.activity.selected {
                     self.activity_action(Action::Open(source), cx);
-                    self.activity.guard_enter = true;
+                    self.guard_enter = true;
                 }
             }
             "space" if !e.is_held => {

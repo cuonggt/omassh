@@ -50,7 +50,7 @@ fn peeking_keeps_unread_output_and_return_restores_the_exact_zoomed_pane(cx: &mu
     cx.simulate_keystrokes("a");
     shell.read_with(cx, |s, _| {
         assert_eq!(s.ws.active(), Some(origin));
-        assert!(s.ws.tabs[s.ws.current].zoom);
+        assert!(s.ws.space().tabs[s.ws.space().current].zoom);
         assert_eq!(s.ws.location(2), None);
         assert_eq!(s.ws.sessions[&origin].input, "lsa");
         assert!(s.ws.sessions[&2].input.is_empty());

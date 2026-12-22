@@ -547,7 +547,9 @@ impl Shell {
                 .child("Storage unavailable")
                 .child(div().text_color(rgb(c.muted)).child(reason));
         }
-        let heading = if !self.ws.sessions.is_empty() {
+        let heading = if self.ws.spaces.items.len() > 1 && !empty {
+            "Open a session in this space"
+        } else if !self.ws.sessions.is_empty() {
             "Resume a session"
         } else if empty {
             "Add your first host"
@@ -584,6 +586,19 @@ impl Shell {
                     }),
             );
         let mut actions = vec![];
+        if self.ws.spaces.items.len() > 1 && self.ws.spaces.items.iter().any(|s| !s.tabs.is_empty())
+        {
+            actions.push((
+                "Switch space",
+                Icon::Layers,
+                crate::spaces::Page::Browse.show(),
+                if mac {
+                    "⇧ ⌘ Space"
+                } else {
+                    "Ctrl Shift Space"
+                },
+            ));
+        }
         if !self.ws.sessions.is_empty() {
             actions.push((
                 "Switch session",

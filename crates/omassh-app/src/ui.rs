@@ -100,12 +100,13 @@ impl Shell {
             12.
         };
         let mut left = row()
-            .w(px(if width > 0. { width } else { pad + 40. }))
+            .w(px(if width > 0. { width } else { pad + 72. }))
             .h_full()
             .flex_none()
             .pl(px(pad))
             .pr(px(10.))
-            .child(self.drag_area())
+            .child(self.space_switcher(width - pad - 68., cx))
+            .child(self.drag_area().min_w(px(3.)))
             .child(self.tool("toggle", "Toggle sidebar", Icon::Panel, Cmd::Sidebar, cx));
         if width > 0. {
             left = left.child(self.tool(
@@ -129,8 +130,8 @@ impl Shell {
             .overflow_x_scroll()
             .track_scroll(&self.tabs)
             .gap(px(3.));
-        for (i, tab) in self.ws.tabs.iter().enumerate() {
-            let active = i == self.ws.current;
+        for (i, tab) in self.ws.space().tabs.iter().enumerate() {
+            let active = i == self.ws.space().current;
             let ids = tab.layout.ids();
             let name = self.ws.sessions[&tab.focus].title();
             let unread = ids.iter().any(|id| self.ws.sessions[id].unread);
@@ -376,10 +377,11 @@ impl Shell {
             }
             let h = &data.hosts[&i];
             let current = self.ws.host() == Some(i);
-            let live = self
-                .terminals
-                .iter()
-                .any(|(id, t)| self.ws.sessions[id].host == i && t.read(cx).state == State::Live);
+            let live = self.terminals.iter().any(|(id, t)| {
+                self.ws.sessions[id].host == i
+                    && self.ws.available_here(*id)
+                    && t.read(cx).state == State::Live
+            });
             let label = col()
                 .min_w_0()
                 .flex_1()
@@ -420,7 +422,12 @@ impl Shell {
             .max_h(px(b.h * 0.32))
             .overflow_y_scroll()
             .gap(px(2.));
+        let mut visible_sessions = 0;
         for (&id, s) in &self.ws.sessions {
+            if !self.ws.available_here(id) {
+                continue;
+            }
+            visible_sessions += 1;
             let h = &s.connection;
             let active = self.ws.active() == Some(id);
             let detached = self.ws.location(id).is_none();
@@ -575,7 +582,7 @@ impl Shell {
             .child(tree)
             .child(div().h(px(1.)).bg(rgb(c.line)).my(px(8.)))
             .child(
-                self.heading("SESSIONS", self.ws.sessions.len())
+                self.heading("SESSIONS", visible_sessions)
                     .cursor_pointer()
                     .hover(|d| d.text_color(rgb(c.text)))
                     .on_mouse_down(
@@ -1133,6 +1140,12 @@ impl Shell {
             .border_color(rgb(c.line))
             .bg(rgb(c.raised))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if let Overlay::Spaces(page) = overlay {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.spaces_panel(page, cx)));
+        }
         if overlay == Overlay::Activity {
             return base
                 .pt_0()
@@ -1372,9 +1385,9 @@ impl Render for Shell {
             // destination, especially a live terminal with a pending command.
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
                 if !e.is_held {
-                    s.activity.guard_enter = false;
+                    s.guard_enter = false;
                 }
-                if s.activity.guard_enter && e.keystroke.key == "enter" {
+                if s.guard_enter && e.keystroke.key == "enter" {
                     window.prevent_default();
                     cx.stop_propagation();
                 }
@@ -1402,7 +1415,7 @@ impl Render for Shell {
                         origin,
                         span,
                     }) => {
-                        if let Some(t) = this.ws.tabs.get_mut(this.ws.current) {
+                        if let Some(t) = this.ws.space_mut().current_mut() {
                             let at = if axis == Axis::Right { x } else { y };
                             t.layout.resize(key, (at - origin) / span);
                         }
@@ -1458,7 +1471,7 @@ impl Render for Shell {
         }
         if b.w <= 0. {
             // At compact widths Files occupies the whole work area.
-        } else if let Some(t) = self.ws.tabs.get(self.ws.current) {
+        } else if let Some(t) = self.ws.space().tabs.get(self.ws.space().current) {
             let split = matches!(t.layout, Layout::Pair { .. });
             let fits = b.w >= t.layout.minimum(Axis::Right) && b.h >= t.layout.minimum(Axis::Down);
             if t.zoom || !split || !fits {

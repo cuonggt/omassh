@@ -118,7 +118,10 @@ impl Shell {
         for (&id, s) in self.ws.sessions.iter().rev() {
             let h = &s.connection;
             let location = match self.ws.location(id) {
-                Some(i) => format!("Tab {}", i + 1),
+                Some((space, i)) if self.ws.spaces.items.len() > 1 => {
+                    format!("{} · Tab {}", self.ws.spaces.items[space].name, i + 1)
+                }
+                Some((_, i)) => format!("Tab {}", i + 1),
                 None => "Detached".into(),
             };
             let status = self.session_label(id, cx).unwrap_or("Session");
@@ -153,7 +156,7 @@ impl Shell {
 }
 
 impl Shell {
-    fn query_field(&self, placeholder: &'static str, cx: &Context<Self>) -> Div {
+    pub(crate) fn query_field(&self, placeholder: &'static str, cx: &Context<Self>) -> Div {
         use theme::*;
         let c = self.prefs.colors();
         row()

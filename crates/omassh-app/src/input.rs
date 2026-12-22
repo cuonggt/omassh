@@ -46,6 +46,7 @@ impl Shell {
             }
             Some(
                 Overlay::Settings
+                | Overlay::Spaces(spaces::Page::Remove(_))
                 | Overlay::Import
                 | Overlay::Diagnostics
                 | Overlay::Review(..)
@@ -62,6 +63,9 @@ impl Shell {
         }
     }
     fn edited(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.overlay, Some(Overlay::Spaces(_))) {
+            return self.space_edited(cx);
+        }
         if self.overlay == Some(Overlay::Activity) {
             self.activity.reset_selection();
             self.picker.scroll_to_item(0);
@@ -119,6 +123,30 @@ impl Shell {
                 window.prevent_default();
             }
             return;
+        }
+        if let Some(Spaces(page)) = self.overlay {
+            if self.space_key(page, e, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if shortcut && m.shift && self.marked.is_none() && self.overlay.is_none() {
+            let command = match key {
+                "space" => Some(spaces::Page::Browse.show()),
+                "[" | "{" | "]" | "}" if self.ws.spaces.items.len() > 1 => {
+                    Some(Space(spaces::Action::Cycle(matches!(key, "[" | "{"))))
+                }
+                _ => None,
+            };
+            if let Some(command) = command {
+                if !e.is_held {
+                    self.dispatch(command, cx);
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
         }
         if key == "a"
             && shortcut
@@ -322,7 +350,7 @@ impl Shell {
             "escape"
                 if self.terminal().is_none()
                     && active.is_some()
-                    && self.ws.tabs[self.ws.current].zoom =>
+                    && self.ws.space().tabs[self.ws.space().current].zoom =>
             {
                 Some(Zoom)
             }
@@ -593,6 +621,17 @@ impl EntityInputHandler for Shell {
             }
             window.notify_text_input_changed(&self.focus);
             self.edited(cx);
+            return;
+        }
+        if matches!(
+            self.overlay,
+            Some(Overlay::Spaces(
+                spaces::Page::New(_) | spaces::Page::Rename(_)
+            ))
+        ) && (text.contains(char::is_control) || text.len() > 1024 || text.chars().count() > 256)
+        {
+            self.connect_error = Some("Use a single line of up to 64 characters.");
+            cx.notify();
             return;
         }
         let all = std::mem::take(&mut self.query_selected);
