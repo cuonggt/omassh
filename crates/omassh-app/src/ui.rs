@@ -213,6 +213,13 @@ impl Shell {
             )
             .when(!self.demo(), |bar| {
                 bar.child(self.tool(
+                    "snippets",
+                    "Snippets",
+                    Icon::Script,
+                    Cmd::Show(Overlay::Snippets),
+                    cx,
+                ))
+                .child(self.tool(
                     "files",
                     "Files and transfers",
                     Icon::Folder,
@@ -1126,6 +1133,12 @@ impl Shell {
             .border_color(rgb(c.line))
             .bg(rgb(c.raised))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if overlay == Overlay::Snippets {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.snippet_panel(cx)));
+        }
         if let Overlay::FileReview(id) = overlay {
             return base
                 .pt_0()
@@ -1504,6 +1517,21 @@ impl Render for Shell {
                         .path(self.ws.catalog.hosts[&i].profile.group),
                 ),
             )
+        }
+        if self.snippets.busy() && self.overlay != Some(Overlay::Snippets) {
+            footer = footer.child(
+                self.button(
+                    "run-status",
+                    "Show snippet results",
+                    Cmd::Show(Overlay::Snippets),
+                    cx,
+                )
+                .gap_1()
+                .px_2()
+                .text_color(rgb(c.blue))
+                .child(icon(Icon::Script))
+                .child("Running"),
+            );
         }
         if let Some(files) = &self.files
             && !files_open

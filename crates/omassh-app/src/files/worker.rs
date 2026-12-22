@@ -4,26 +4,12 @@ use super::{
     fs::{self, Info, Listing, Side},
     transfer::{self, Cancel, CopySpec, Outcome, Progress},
 };
+pub(super) use crate::background::Launch;
+use crate::background::{command, password_channel};
 use async_channel::{Receiver, Sender};
-use omassh_core::vault;
-use omassh_terminal::askpass::{Channel, Password};
 use russh_sftp::client::{Config, SftpSession};
-use std::{
-    ffi::OsString,
-    path::PathBuf,
-    process::{Command, Stdio},
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use tokio::{io::AsyncReadExt, task::JoinSet, time::timeout};
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct Launch {
-    pub client: PathBuf,
-    pub args: Vec<OsString>,
-    pub saved: Option<vault::Reference>,
-    pub login: String,
-}
 
 pub enum Request {
     List(Side, String),
@@ -67,64 +53,6 @@ pub fn start(launch: Launch) -> fs::Result<Worker> {
         events,
         closed,
     })
-}
-
-fn command(launch: &Launch) -> Command {
-    let mut cmd = Command::new(&launch.client);
-    cmd.env("LC_ALL", "C")
-        .env("SSH_ASKPASS_REQUIRE", "never")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    cmd
-}
-
-async fn password_channel(launch: &Launch) -> fs::Result<Option<Channel>> {
-    let Some(reference) = &launch.saved else {
-        return Ok(None);
-    };
-    // Resolve config only after an explicit confirmation. A proxy must
-    // never see an askpass channel intended for the final destination.
-    let mut cmd = command(launch);
-    cmd.arg("-G")
-        .args(&launch.args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    let mut probe = tokio::process::Command::from(cmd);
-    let check = async {
-        let mut child = probe.kill_on_drop(true).spawn()?;
-        let mut data = Vec::new();
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .take(65537)
-            .read_to_end(&mut data)
-            .await?;
-        Ok::<_, std::io::Error>((child.wait().await?, data))
-    };
-    let message = "Cannot verify the OpenSSH route.";
-    let (status, data) = timeout(Duration::from_secs(5), check)
-        .await
-        .map_err(|_| message)?
-        .map_err(|_| message)?;
-    if !status.success() || data.len() > 65536 {
-        return Err(message.into());
-    }
-    crate::connect::direct_login(std::str::from_utf8(&data).map_err(|_| message)?)?;
-    let password = Password {
-        helper: std::env::current_exe().map_err(|_| "Cannot locate the password helper.")?,
-        login: launch.login.clone(),
-        value: vault::read(reference)?,
-    };
-    Channel::open(password)
-        .map(Some)
-        .map_err(|_| "Cannot start the one-use password helper.".into())
 }
 
 const LOST: &str = "SFTP disconnected. Review the connection to retry.";

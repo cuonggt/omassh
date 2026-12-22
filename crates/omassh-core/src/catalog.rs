@@ -82,12 +82,47 @@ pub struct Host {
     pub profile: Profile,
 }
 
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Snippet {
+    pub name: String,
+    pub script: String,
+}
+
+impl Snippet {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.name.trim().is_empty()
+            || self.name.contains(char::is_control)
+            || self.name.len() > 512
+        {
+            return Err("Enter a single-line name up to 512 bytes.");
+        }
+        if self.script.trim().is_empty() {
+            return Err("Enter a script.");
+        }
+        if self.script.len() > 1024 * 1024 {
+            return Err("Keep scripts under 1 MiB.");
+        }
+        if self.script.contains("PRIVATE KEY-----") {
+            return Err("Keep private keys out of snippets.");
+        }
+        if self.script.replace("\r\n", "\n").chars().any(|c| {
+            (c.is_control() && !matches!(c, '\n' | '\t'))
+                || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        }) {
+            return Err("Remove control characters from the script.");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Catalog {
     // Retain the original IDs even after deletion. Importing the same database
     // again must never resurrect an entry the user removed on the desktop.
     pub(crate) imported: BTreeMap<String, Id>,
     pub hosts: BTreeMap<Id, Host>,
+    pub snippets: BTreeMap<Id, Snippet>,
     pub tunnels: BTreeMap<Id, crate::tunnel::Tunnel>,
     pub groups: BTreeMap<Id, Group>,
     pub credentials: BTreeMap<Id, Credential>,

@@ -14,8 +14,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// Only export fields the desktop understands. In particular, never include
-// snippet bodies, unknown JSON fields, or values from the keychain.
+// Scripts require an explicit opt-in. Never include unknown JSON fields or
+// keychain values.
 type snapshot struct {
 	Version     int                `json:"version"`
 	Hosts       []store.Host       `json:"hosts"`
@@ -23,6 +23,7 @@ type snapshot struct {
 	Credentials []store.Credential `json:"credentials"`
 	Tunnels     []store.Forward    `json:"tunnels"`
 	Forwards    int                `json:"forwards"`
+	Scripts     *[]store.Snippet   `json:"scripts,omitempty"`
 	Snippets    int                `json:"snippets"`
 	History     int                `json:"history"`
 }
@@ -46,6 +47,10 @@ func records[T any](bucket *bolt.Bucket, id func(T) string) ([]T, error) {
 }
 
 func read(path string) (snapshot, error) {
+	return preview(path, false)
+}
+
+func preview(path string, scripts bool) (snapshot, error) {
 	var s snapshot
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
@@ -79,6 +84,13 @@ func read(path string) (snapshot, error) {
 		if err != nil {
 			return err
 		}
+		if scripts {
+			items, err := records(tx.Bucket([]byte("snippets")), func(s store.Snippet) string { return s.ID })
+			if err != nil {
+				return err
+			}
+			s.Scripts = &items
+		}
 		for name, count := range map[string]*int{"stats": &s.History, "forwards": &s.Forwards, "snippets": &s.Snippets} {
 			if b := tx.Bucket([]byte(name)); b != nil {
 				*count = b.Stats().KeyN
@@ -90,13 +102,14 @@ func read(path string) (snapshot, error) {
 }
 
 func main() {
-	if len(os.Args) != 2 {
+	scripts := len(os.Args) == 3 && os.Args[2] == "--include-snippets"
+	if len(os.Args) != 2 && !scripts {
 		os.Exit(2)
 	}
 	// A damaged page tree or a stalled mount must not strand a preview.
 	deadline := time.AfterFunc(20*time.Second, func() { os.Exit(4) })
 	defer deadline.Stop()
-	s, err := read(os.Args[1])
+	s, err := preview(os.Args[1], scripts)
 	if errors.Is(err, bolt.ErrTimeout) {
 		os.Exit(3)
 	}

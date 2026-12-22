@@ -30,6 +30,13 @@ impl Shell {
             return None;
         }
         match self.overlay {
+            Some(Overlay::Snippets) => {
+                if self.snippets.searchable() {
+                    Some(&mut self.query)
+                } else {
+                    Some(&mut self.snippets.draft.as_mut()?.current_mut().text)
+                }
+            }
             Some(Overlay::Editor) => {
                 let e = self.editor.as_mut()?;
                 if e.focus == Field::Method || e.deleting {
@@ -55,6 +62,11 @@ impl Shell {
         }
     }
     fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Snippets) {
+            self.snippets.error = None;
+            self.snippet_action(snippets::Action::Select(0), cx);
+            return;
+        }
         if self.editor.is_some() {
             self.revalidate();
             cx.notify();
@@ -129,6 +141,13 @@ impl Shell {
             window.prevent_default();
             return;
         }
+        if self.overlay == Some(Snippets) {
+            if self.snippet_key(e, window, cx) {
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+            return;
+        }
         if let Some(TunnelReview(id)) = self.overlay {
             match key {
                 "escape" => self.dispatch(Dismiss, cx),
@@ -153,6 +172,7 @@ impl Shell {
         if self.overlay == Some(Import) {
             match key {
                 "escape" => self.dispatch(Dismiss, cx),
+                "i" if m.secondary(cx) => self.dispatch(IncludeSnippets, cx),
                 "o" if m.secondary(cx) => self.dispatch(ChooseDatabase, cx),
                 "enter" if m.secondary(cx) => self.dispatch(ApplyImport, cx),
                 _ => return,
@@ -216,6 +236,7 @@ impl Shell {
             return;
         }
         let command = match key {
+            "x" if shortcut && m.shift && !self.demo() => Some(Show(Snippets)),
             "u" if shortcut && m.shift && !self.demo() => Some(File(files::Action::Toggle)),
             "j" if shortcut && m.shift && !self.demo() => Some(Show(Tunnels)),
             "n" if self.overlay == Some(Tunnels) && m.secondary(cx) => Some(Edit(
@@ -408,6 +429,15 @@ impl EntityInputHandler for Shell {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if let Some(draft) = &self.snippets.draft {
+            let buffer = draft.current();
+            let r = buffer.selection.range();
+            return Some(UTF16Selection {
+                range: buffer.text[..r.start].encode_utf16().count()
+                    ..buffer.text[..r.end].encode_utf16().count(),
+                reversed: buffer.selection.anchor > buffer.selection.caret,
+            });
+        }
         if let Some(e) = &self.editor {
             if e.focus == Field::Method || e.deleting {
                 return None;
@@ -459,6 +489,32 @@ impl EntityInputHandler for Shell {
             return;
         }
         let replace = r.or(self.marked.take());
+        if let Some(draft) = &mut self.snippets.draft {
+            let field = draft.current();
+            let span = replace
+                .map(|r| range(&field.text, r))
+                .unwrap_or_else(|| field.selection.range());
+            let start = field.text[..span.start].encode_utf16().count();
+            let insert = text.replace("\r\n", "\n");
+            self.snippets.error = draft.replace(span, &insert).err();
+            if self.snippets.error.is_none() {
+                let units = insert.encode_utf16().count();
+                self.marked = (units > 0).then_some(start..start + units);
+                if let Some(r) = selected {
+                    let field = draft.current_mut();
+                    let span = range(
+                        &field.text,
+                        start + r.start.min(units)..start + r.end.min(units),
+                    );
+                    field.selection.anchor = span.start;
+                    field.selection.caret = span.end;
+                    draft.reveal();
+                }
+            }
+            window.notify_text_input_changed(&self.focus);
+            cx.notify();
+            return;
+        }
         if let Some(e) = &mut self.editor {
             if e.focus == Field::Method || e.deleting {
                 return;

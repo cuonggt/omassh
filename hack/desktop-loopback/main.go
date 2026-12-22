@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -68,6 +69,37 @@ func shell(s ssh.Session) {
 	_ = s.Exit(cmd.ProcessState.ExitCode())
 }
 
+// The snippet fixture accepts only the generated client key. Require the
+// production non-interactive protocol so an accidental PTY fails the test.
+func script(s ssh.Session) {
+	if s.RawCommand() == "" {
+		shell(s)
+		return
+	}
+	if _, _, ok := s.Pty(); ok || s.RawCommand() != "sh -s" {
+		_ = s.Exit(2)
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(s, (1<<20)+2))
+	if err != nil || len(data) > 1<<20+1 || !bytes.HasSuffix(data, []byte("\n")) {
+		_ = s.Exit(3)
+		return
+	}
+	cmd := exec.CommandContext(s.Context(), "/bin/sh", "-s")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + os.Getenv("PWD"), "USER=" + s.User()}
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdout = s
+	cmd.Stderr = s.Stderr()
+	status := 0
+	if err := cmd.Run(); err != nil {
+		status = 1
+		if cmd.ProcessState != nil {
+			status = cmd.ProcessState.ExitCode()
+		}
+	}
+	_ = s.Exit(status)
+}
+
 func main() {
 	dir, err := os.Getwd()
 	check(err)
@@ -99,6 +131,16 @@ func main() {
 		Handler:          shell,
 		MaxTimeout:       3 * time.Minute,
 		PublicKeyHandler: func(c ssh.Context, k ssh.PublicKey) bool { return c.User() == "tester" && ssh.KeysEqual(k, allow) },
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--snippets" {
+		server.Handler = script
+		server.PublicKeyHandler = func(c ssh.Context, k ssh.PublicKey) bool {
+			switch c.User() {
+			case "tester", "worker", "slow", "failed":
+				return ssh.KeysEqual(k, allow)
+			}
+			return false
+		}
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--sftp" {
 		// Shared between connections but completely isolated from the host FS.

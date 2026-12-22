@@ -53,6 +53,7 @@ impl Database {
 #[derive(Default)]
 pub struct Import {
     pub task: Option<Task<()>>,
+    include_scripts: bool,
     path: Option<PathBuf>,
     pub preview: Option<Preview>,
     pub error: Option<&'static str>,
@@ -114,8 +115,24 @@ impl Shell {
         .detach();
     }
     pub fn preview_import(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.read_import(path, false, cx);
+    }
+
+    pub fn toggle_script_import(&mut self, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Import) && self.import.task.is_none() {
+            self.read_import(self.import.path.clone(), !self.import.include_scripts, cx);
+        }
+    }
+
+    fn read_import(
+        &mut self,
+        path: Option<PathBuf>,
+        include_scripts: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.import = Import {
             path: path.clone(),
+            include_scripts,
             ..Default::default()
         };
         let data = self.ws.catalog.clone();
@@ -124,7 +141,13 @@ impl Shell {
                 .filter(|p| p.is_file())
                 .ok_or("Choose an omassh.db file to preview its contents.")?;
             let reader = helper().ok_or("Cannot locate the import helper. Reinstall Omassh.")?;
-            migration::read(&reader, &file, &data, dirs::home_dir().as_deref())
+            migration::read_with_snippets(
+                &reader,
+                &file,
+                &data,
+                dirs::home_dir().as_deref(),
+                include_scripts,
+            )
         });
         self.import.task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -196,6 +219,11 @@ impl Shell {
         cx.notify();
     }
     fn save_failed(&mut self, reason: &'static str, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Snippets) {
+            self.snippets.error = Some(reason);
+            cx.notify();
+            return;
+        }
         match self.editor.as_mut() {
             Some(e) if e.deleting => e.blocked = Some(reason),
             Some(e) => e.save_error = Some(reason),
@@ -207,6 +235,10 @@ impl Shell {
         self.ws.catalog = next;
         self.history
             .retain(|item| self.ws.catalog.hosts.contains_key(&item.host));
+        if self.overlay == Some(Overlay::Snippets) {
+            self.snippet_published(edit, cx);
+            return;
+        }
         let next = &self.ws.catalog;
         if let Some(id) = edit {
             self.ws.collapsed.remove(&id);
@@ -393,18 +425,62 @@ impl Shell {
                     c.blue,
                 ));
             }
+            if p.snippets > 0 {
+                notes = notes.child(line(
+                    format!("{} snippets · Scripts will be stored locally", p.snippets),
+                    c.blue,
+                ));
+            }
             if p.remaining > 0 {
                 notes = notes.child(line(
-                    format!(
-                        "History, unsupported rules and snippets stay in the CLI · {}",
-                        p.remaining
-                    ),
+                    format!("Entries kept only in the CLI · {}", p.remaining),
                     c.muted,
                 ));
             }
             body = body.child(notes);
         } else if self.import.task.is_some() {
             body = body.child(line("Reading the database…".into(), c.blue));
+        }
+        if self.import.include_scripts
+            || self
+                .import
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.available_snippets > 0)
+        {
+            let count = self
+                .import
+                .preview
+                .as_ref()
+                .map_or(String::new(), |p| format!(" ({})", p.available_snippets));
+            body = body.child(
+                self.button(
+                    "include-snippets",
+                    "Include snippet bodies",
+                    Cmd::IncludeSnippets,
+                    cx,
+                )
+                .gap_2()
+                .h(px(26.))
+                .px_1()
+                .child(
+                    icon(if self.import.include_scripts {
+                        Icon::Check
+                    } else {
+                        Icon::Square
+                    })
+                    .text_color(rgb(c.blue)),
+                )
+                .child(format!("Include snippet bodies{count}"))
+                .child(key(
+                    if cfg!(target_os = "macos") {
+                        "⌘ I"
+                    } else {
+                        "Ctrl I"
+                    },
+                    c,
+                )),
+            );
         }
         if let Some(error) = self.import.error {
             body = body.child(line(error.into(), c.amber));
@@ -447,7 +523,14 @@ impl Shell {
                     )),
             );
         }
-        col().w(px(532.)).child(body).child(actions)
+        col()
+            .w(px(532.))
+            .child(
+                body.id("import-content")
+                    .max_h(px(360.))
+                    .overflow_y_scroll(),
+            )
+            .child(actions)
     }
 }
 

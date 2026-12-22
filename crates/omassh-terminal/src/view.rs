@@ -464,6 +464,39 @@ impl TerminalView {
         }
     }
 
+    /// Never send a submit key. Without bracketed paste a line break or
+    /// tab could execute a command or trigger shell completion.
+    pub fn paste_snippet(
+        &mut self,
+        script: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if self.state != State::Live {
+            return Err("Select a live terminal first.");
+        }
+        let text = script.trim_end_matches(['\r', '\n']);
+        if text.is_empty()
+            || text.len() > 1024 * 1024
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err("Check the snippet text before pasting.");
+        }
+        let bytes = {
+            let vt = self.vt();
+            if text.contains(['\t', '\n']) && !vt.bracketed_paste() {
+                return Err("This terminal needs bracketed paste for multiple lines or tabs.");
+            }
+            vt.paste_bytes(text)
+        };
+        self.input(&bytes, cx);
+        if self.state != State::Live {
+            return Err("The terminal did not accept the paste.");
+        }
+        Ok(())
+    }
+
     fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             if text.len() > 1024 * 1024 {

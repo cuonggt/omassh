@@ -18,6 +18,7 @@ struct Snapshot {
     #[serde(default)]
     tunnels: Vec<serde_json::Value>,
     snippets: usize,
+    scripts: Option<Vec<LegacySnippet>>,
     history: usize,
 }
 #[derive(Deserialize)]
@@ -47,6 +48,14 @@ struct Record {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacySnippet {
+    id: String,
+    name: String,
+    script: String,
+}
+
+#[derive(Deserialize)]
 struct LegacyTunnel {
     id: String,
     host_id: String,
@@ -61,6 +70,8 @@ struct LegacyTunnel {
 }
 
 pub struct Preview {
+    pub snippets: usize,
+    pub available_snippets: usize,
     pub tunnels: usize,
     pub additions: [usize; 3],
     pub skipped: usize,
@@ -80,20 +91,40 @@ pub fn read(
     base: &Catalog,
     home: Option<&Path>,
 ) -> Result<Preview, &'static str> {
+    read_with_snippets(helper, file, base, home, false)
+}
+
+pub fn read_with_snippets(
+    helper: &Path,
+    file: &Path,
+    base: &Catalog,
+    home: Option<&Path>,
+    include: bool,
+) -> Result<Preview, &'static str> {
     let mut command = Command::new(helper);
+    command.arg(file);
+    if include {
+        command.arg("--include-snippets");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
     let out = command
-        .arg(file)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .map_err(|_| HELPER)?;
     match out.status.code() {
-        Some(0) => preview(&out.stdout, base, home),
+        Some(0) => {
+            let bytes = zeroize::Zeroizing::new(out.stdout);
+            let source: Snapshot = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+            if include != source.scripts.is_some() {
+                return Err(HELPER);
+            }
+            prepare(source, base, home)
+        }
         Some(3) => Err("Omassh is writing this database. Try again in a moment."),
         Some(4) => Err("Reading timed out. Try a local copy of the database."),
         _ => Err(INVALID),
@@ -102,14 +133,23 @@ pub fn read(
 
 pub fn preview(json: &[u8], base: &Catalog, home: Option<&Path>) -> Result<Preview, &'static str> {
     let source: Snapshot = serde_json::from_slice(json).map_err(|_| INVALID)?;
+    prepare(source, base, home)
+}
+
+fn prepare(source: Snapshot, base: &Catalog, home: Option<&Path>) -> Result<Preview, &'static str> {
     if source.version != 1 {
         return Err("Update Omassh to read this import format.");
     }
     let mut plan = Preview {
         additions: [0; 3],
+        snippets: 0,
+        available_snippets: source.snippets,
         tunnels: 0,
         skipped: 0,
-        remaining: source.forwards + source.snippets + source.history,
+        remaining: source
+            .forwards
+            .saturating_add(source.snippets)
+            .saturating_add(source.history),
         missing: vec![],
         conflicts: vec![],
         candidate: None,
@@ -176,6 +216,40 @@ pub fn preview(json: &[u8], base: &Catalog, home: Option<&Path>) -> Result<Previ
         }
     }
     plan.missing.sort();
+    if let Some(records) = source.scripts {
+        if records.len() != source.snippets {
+            return Err(INVALID);
+        }
+        plan.remaining = plan.remaining.saturating_sub(source.snippets);
+        let mut names: HashSet<_> = base
+            .snippets
+            .values()
+            .map(|s| s.name.trim().to_lowercase())
+            .collect();
+        for item in records {
+            let token = format!("snippet:{}", item.id);
+            if item.id.is_empty() || !seen.insert(token.clone()) {
+                return Err(INVALID);
+            }
+            if base.imported.contains_key(&token) {
+                plan.skipped += 1;
+                continue;
+            }
+            let snippet = Snippet {
+                name: item.name,
+                script: item.script,
+            };
+            snippet.validate()?;
+            if !names.insert(snippet.name.trim().to_lowercase()) {
+                plan.conflicts.push(snippet.name);
+                continue;
+            }
+            let id = data.allocate();
+            data.imported.insert(token, id);
+            data.snippets.insert(id, snippet);
+            plan.snippets += 1;
+        }
+    }
     if !plan.conflicts.is_empty() {
         return Ok(plan);
     }
@@ -296,7 +370,7 @@ pub fn preview(json: &[u8], base: &Catalog, home: Option<&Path>) -> Result<Previ
         plan.tunnels += 1;
         plan.remaining = plan.remaining.saturating_sub(1);
     }
-    if plan.additions == [0; 3] && plan.tunnels == 0 {
+    if plan.additions == [0; 3] && plan.tunnels == 0 && plan.snippets == 0 {
         return Ok(plan);
     }
     data.validate()?;

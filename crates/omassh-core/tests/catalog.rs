@@ -268,9 +268,31 @@ fn the_go_writer_migrates_to_sqlite_without_touching_the_original_file() {
         data.connect(data.named(Kind::Host, "db-01").unwrap()).user,
         "postgres"
     );
-    assert_eq!(original, fs::read(path).unwrap());
+    assert_eq!(original, fs::read(&path).unwrap());
     let bytes = fs::read(dir.path().join("catalog.sqlite3")).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("private snippet body"));
+    let include = |current: &Catalog| {
+        migration::read_with_snippets(&helper, &path, current, Some(dir.path()), true).unwrap()
+    };
+    let selected = include(&data);
+    assert_eq!(selected.snippets, 1);
+    assert_eq!(selected.remaining, 0);
+    let mut added = selected.candidate.unwrap();
+    db.save(&mut added, None, &Keychain::default()).unwrap();
+    let (mut db, mut loaded) = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        loaded.snippets.values().next().unwrap().script,
+        "private snippet body"
+    );
+    assert!(include(&loaded).candidate.is_none());
+    loaded.snippets.clear();
+    db.save(&mut loaded, None, &Keychain::default()).unwrap();
+    assert!(
+        include(&Store::open(dir.path()).unwrap().1)
+            .candidate
+            .is_none()
+    );
+    assert_eq!(original, fs::read(path).unwrap());
 }
 
 #[test]
@@ -397,4 +419,52 @@ fn launches_upgrade_v1_preserve_snapshots_and_expire_without_editing_hosts() {
     data.remove(Kind::Host, id).unwrap();
     store.save(&mut data, None, &vault).unwrap();
     assert!(store.history().unwrap().is_empty());
+}
+
+#[test]
+fn snippets_validate_and_change_the_minimum_reader_only_while_present() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut store, mut data) = Store::open(tmp.path()).unwrap();
+    let db = rusqlite::Connection::open(tmp.path().join("catalog.sqlite3")).unwrap();
+    let version = || {
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let keychain = Keychain::default();
+    let id = data.allocate();
+    let mut snippet = Snippet {
+        name: "Health".into(),
+        script: "echo ✓\nid".into(),
+    };
+    for bad in [
+        "",
+        " ",
+        "echo \x1b[31m",
+        "echo \u{202e}",
+        "-----BEGIN PRIVATE KEY-----",
+    ] {
+        assert!(
+            Snippet {
+                script: bad.into(),
+                ..snippet.clone()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    data.snippets.insert(id, snippet.clone());
+    store.save(&mut data, None, &keychain).unwrap();
+    assert_eq!(version(), 3);
+    assert_eq!(
+        Store::open(tmp.path()).unwrap().1.snippets[&id].script,
+        snippet.script
+    );
+    let other = data.allocate();
+    snippet.name = " health ".into();
+    data.snippets.insert(other, snippet);
+    assert!(store.save(&mut data, None, &keychain).is_err());
+    assert_eq!(Store::open(tmp.path()).unwrap().1.snippets.len(), 1);
+    data.snippets.clear();
+    store.save(&mut data, None, &keychain).unwrap();
+    assert_eq!(version(), 1);
 }

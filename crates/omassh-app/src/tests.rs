@@ -804,6 +804,35 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
         }
     };
     wait(cx, "omassh $");
+    // This fixture starts a plain interactive shell without bracketed paste.
+    // A script containing a newline must not accidentally submit a command.
+    view.update(cx, |t, cx| {
+        assert!(t.paste_snippet("echo one\necho two", cx).is_err())
+    });
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            let id = s.ws.catalog.allocate();
+            s.ws.catalog.snippets.insert(
+                id,
+                crate::catalog::Snippet {
+                    name: "Paste test".into(),
+                    script: "echo paste-\n".into(),
+                },
+            );
+            s.dispatch(crate::Cmd::Show(Overlay::Snippets), cx);
+        })
+    });
+    keys(cx, "cmd-p", "ctrl-p");
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        assert!(matches!(s.overlay, Some(Overlay::Snippets)))
+    });
+    keys(cx, "cmd-enter", "ctrl-enter");
+    shell.read_with(cx, |s, _| assert!(s.overlay.is_none()));
+    wait(cx, "echo paste-");
+    cx.simulate_input("confirmed");
+    cx.simulate_keystrokes("enter");
+    wait(cx, "\npaste-confirmed\n");
     cx.simulate_input(
         "token=omassh; printf 'tty=%s %s\\n' \"$TERM\" \"$(tty)\"; stty size; echo ready-$token",
     );

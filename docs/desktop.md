@@ -36,7 +36,11 @@ native verification.
 2. Check the counts for new hosts, groups, credentials and tunnels. Missing key files
    are listed and their paths are preserved. Resolve duplicate names, missing
    references and cycles before importing. Escape cancels the preview.
-3. Click **Import** or press Cmd/Ctrl+Enter. One SQLite transaction commits
+3. To copy scripts, enable **Include snippet bodies** (Cmd/Ctrl+I).
+   The default preview only counts snippets. Enabling the option reads the
+   scripts and updates the counts. Changing the source resets this choice.
+   Check scripts for secrets first. The desktop catalog stores them in plain text.
+4. Click **Import** or press Cmd/Ctrl+Enter. One SQLite transaction commits
    the reviewed snapshot, including nested groups, direct overrides, tags,
    ports, jump routes, key paths and credential assignments. No connections
    start. Select a host to inspect it before connecting.
@@ -44,7 +48,8 @@ native verification.
 The helper reads bbolt without upgrading it. It copies supported local,
 remote and dynamic forwarding rules as **Stopped**. If you imported hosts
 in an earlier preview, run the import again to add their rules. History,
-snippets, unsupported rules and running CLI processes stay with the CLI.
+unsupported rules and running CLI processes stay with the CLI. You can opt
+in to snippets on a later import even if the other records are already here.
 Check for a CLI listener on the same port before starting a desktop tunnel.
 The CLI database and config stay intact. Desktop changes are local to the app.
 
@@ -58,8 +63,8 @@ stops the import so an existing login cannot be replaced silently.
 
 `catalog.sqlite3` lives next to `settings.json` in the desktop config folder.
 On macOS that is `~/Library/Application Support/omassh-desktop`. Back it up
-with the app closed. It contains connection details, tunnel rules, key paths and references
-to passwords. Treat it as private. A backup does not include key files or
+with the app closed. It contains connection details, tunnel rules, snippet
+bodies, key paths and references to passwords. Treat it as private. A backup does not include key files or
 passwords. If the database cannot be read or belongs to a newer version,
 Omassh leaves it alone. Restore a known good copy or update the app.
 
@@ -276,6 +281,57 @@ session first. Use an unlocked key or agent for a jump host or proxy.
 A direct connection can use a saved password through the one-use helper.
 Check that the server enables SFTP if a shell works but Files cannot open.
 
+## Snippets
+
+Open **Snippets** in the toolbar or command palette, or press Cmd+Shift+X
+on macOS or Ctrl+Shift+X on Linux and Windows. Type to filter by name and
+use the arrow keys to preview a script.
+
+- **Create or edit** with Cmd/Ctrl+N or Cmd/Ctrl+E. Tab switches between
+  the name and script. Enter adds a line in the script. Save with Cmd/Ctrl+S.
+  Names must be unique, ignoring case. Scripts can contain up to 1 MiB.
+  Keep passwords and private keys out of scripts.
+- **Delete** with the trash button or Cmd/Ctrl+Shift+Backspace. Review
+  the script and press Cmd/Ctrl+Enter to remove it from the desktop library.
+- **Paste** with Cmd/Ctrl+P. Check the active terminal and script, then
+  press Cmd/Ctrl+Enter. Omassh strips trailing line breaks and sends a
+  paste without pressing Enter. Multiple lines and tabs require the terminal
+  to advertise bracketed paste. The foreground program controls how it
+  handles the paste. Check the prompt before confirming.
+
+### Run a script on multiple hosts
+
+1. Press Enter on a snippet. The current session's host starts selected.
+   Type to filter by host, address, group, login or tag. Space toggles a
+   host. Cmd/Ctrl+A toggles matching hosts. Cmd/Ctrl+G toggles the active
+   session's group and its subgroups. Selections survive filter changes.
+2. Press Enter to review the complete script, OpenSSH client, destinations,
+   jump routes and authentication methods. Check the count for hosts hidden
+   by your filter. Use Page Up/Down and Left/Right for the script. Hold
+   Shift while scrolling with the arrow keys to inspect the host list.
+   Escape returns to selection.
+3. Choose **Run script** or press Cmd/Ctrl+Enter. Plain Enter cannot start
+   the run. Omassh checks the reviewed settings again and opens up to four
+   fresh SSH connections at a time. Each host needs a known host key and a
+   POSIX-compatible `sh`. OpenSSH runs `sh -s` without a PTY. The script
+   travels over standard input with Unix line endings and a final newline.
+   Use a key or agent, or a saved password for a direct connection. Prompts
+   and interactive commands require a terminal.
+4. Select a host to see combined stdout and stderr, status and elapsed time.
+   Cmd/Ctrl+C copies the displayed output. The display retains the first
+   256 KiB per host, reduced for larger batches to stay within 8 MiB total.
+   The runner continues draining both streams after this limit.
+5. Close the panel to let the run continue. Reopen Snippets during a run
+   or use **Last results** (Cmd/Ctrl+R) afterward. Only the most recent
+   batch is kept in memory. A new run replaces it. Results are excluded
+   from workspace restoration and connection history.
+
+**Cancel run** or Escape during a run stops queued work and terminates the
+local SSH clients. Completed results and output received so far remain
+visible. A second Escape hides the panel while cancellation finishes.
+Quitting also cancels the batch. Remote processes may continue after SSH
+disconnects. Check the host before repeating a command with side effects.
+
 ## Find in terminal
 
 Press **Cmd+F** on macOS or **Ctrl+Shift+F** on Linux and Windows in an
@@ -346,11 +402,10 @@ not transfer sessions. Omassh replaces it atomically and leaves unreadable
 or newer layouts alone. If a warning appears, close any second instance,
 check folder permissions and keep the original file for recovery.
 
-A catalog with saved tunnel rules requires a version 2 reader. The workspace
-also requires version 2 while it tracks live or failed tunnels. To try an
-older preview, use a separate profile or a backup from before you added
-tunnels. Both files return to version 1 after you stop or clear all tunnels
-and remove their saved rules.
+A catalog containing snippets requires a version 3 reader. Without snippets
+it requires version 2 if it has tunnel rules, or version 1 otherwise. The
+workspace requires version 2 while tracking live or failed tunnels. To try
+an older preview, use a separate profile or a compatible backup.
 
 ## Check OpenSSH
 
@@ -414,6 +469,7 @@ shows the focused pane until there is room again.
 | Connection history | Cmd+Y | Ctrl+Shift+Y |
 | SSH tunnels | Cmd+Shift+J | Ctrl+Shift+J |
 | Files and transfers | Cmd+Shift+U | Ctrl+Shift+U |
+| Snippets | Cmd+Shift+X | Ctrl+Shift+X |
 | Browse files during new connection review | Cmd+U | Ctrl+U |
 | New tunnel during new connection review | Cmd+J | Ctrl+J |
 | New, edit or refresh in the tunnel list | Cmd+N, E or R | Ctrl+N, E or R |
@@ -564,13 +620,16 @@ listeners, restores control from a saved identifier and tests port release,
 occupied ports, failed authentication and disconnection. The SFTP test
 uses the real OpenSSH client and an in-memory filesystem on the private
 Go server. It checks both directions, nested folders, merges, cancellation,
-replacement, reconnection and shutdown.
+replacement, reconnection and shutdown. The snippet suite exercises real
+SSH execution, mixed exit codes, stderr, output limits and cancellation
+with queued hosts. The interactive test also checks paste without submission.
 
 ```sh
 cargo test --locked -p omassh-core the_go_writer -- --ignored
 cargo test --locked -p omassh-app --test password -- --ignored
 cargo test --locked -p omassh-app --test tunnels -- --ignored
 cargo test --locked -p omassh-app loopback_sftp -- --ignored
+cargo test --locked -p omassh-app loopback_reports_per_host -- --ignored
 ```
 
 The regular suite uses temporary executables for discovery. On macOS or
@@ -636,3 +695,8 @@ and keyboard controller share a queue in `queue.rs`. A dedicated worker
 runs [russh-sftp](https://github.com/AspectUnk/russh-sftp) over OpenSSH
 standard streams. `fs.rs` handles local and remote paths, and `transfer.rs`
 handles recursive copies, progress, cancellation and publication.
+
+The snippet library, script editor, host selection and review live in
+`omassh-app/src/snippets`. Its `run.rs` owns the queue and output limits.
+Files and Snippets share the OpenSSH process setup and direct password
+check in `background.rs`.

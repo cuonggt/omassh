@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 use omassh_core::catalog;
+mod background;
 mod connect;
 mod diagnostics;
 mod editor;
@@ -15,6 +16,7 @@ mod openssh;
 mod probe;
 mod resume;
 mod sessions;
+mod snippets;
 use omassh_terminal::holder::State;
 mod theme;
 mod tunnel_ui;
@@ -40,6 +42,7 @@ enum Overlay {
     Files,
     FileReview(Id),
     FileHosts,
+    Snippets,
     History,
     ClearHistory,
     Commands,
@@ -75,6 +78,8 @@ enum Cmd {
     CopyPublicKey,
     ChooseDatabase,
     ApplyImport,
+    IncludeSnippets,
+    Snip(snippets::Action),
     Dismiss,
     ToggleGroup(Id),
     Edit(Kind, Option<Id>),
@@ -123,6 +128,7 @@ struct Shell {
     history: Vec<omassh_core::store::Launch>,
     tunnels: tunnels::Runtime,
     files: Option<files::Browser>,
+    snippets: snippets::Panel,
     checking: Option<Task<()>>,
     reachability: Option<probe::Status>,
     handing_off: bool,
@@ -187,6 +193,7 @@ impl Shell {
             history: vec![],
             tunnels: Default::default(),
             files: None,
+            snippets: Default::default(),
             checking: None,
             reachability: None,
             handing_off: false,
@@ -249,9 +256,10 @@ impl Shell {
             });
             cx.on_app_quit(|s, _| {
                 s.save_workspace_on_close();
+                let run = s.snippets.shutdown();
                 let closed = s.files.as_ref().map(files::Browser::shutdown);
                 async move {
-                    if let Some(closed) = closed {
+                    for closed in [run, closed].into_iter().flatten() {
                         futures_lite::future::or(
                             async {
                                 let _ = closed.recv().await;
@@ -292,6 +300,15 @@ impl Shell {
         }
         if self.keygen.is_some() {
             return self.keygen_action(cmd, cx);
+        }
+        if let Snip(action) = cmd {
+            return self.snippet_action(action, cx);
+        }
+        if cmd == IncludeSnippets {
+            return self.toggle_script_import(cx);
+        }
+        if self.overlay == Some(Overlay::Snippets) && cmd == Dismiss {
+            return self.snippet_action(snippets::Action::Back, cx);
         }
         if let File(action) = cmd {
             return self.file_action(action, cx);
@@ -382,9 +399,9 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            File(_) | SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels
-            | CopyPublicKey | External | Probe | SavedLogin | ChooseDatabase | ApplyImport
-            | Step(_) | SaveName(_) => unreachable!(),
+            Snip(_) | IncludeSnippets | File(_) | SelectTunnel(_) | TunnelStart(_)
+            | TunnelStop(_) | RefreshTunnels | CopyPublicKey | External | Probe | SavedLogin
+            | ChooseDatabase | ApplyImport | Step(_) | SaveName(_) => unreachable!(),
             EraseHistory => self.erase_history(previous),
             ConfirmConnect => {
                 if let Some((host, axis, replace)) = self.review_target(previous)
@@ -399,6 +416,9 @@ impl Shell {
                 self.check_ssh(cx);
             }
             Show(o) => {
+                if o == Overlay::Snippets {
+                    self.snippets.open();
+                }
                 if o == Overlay::Tunnels {
                     self.watch_tunnels(cx);
                 }
@@ -660,6 +680,12 @@ impl Shell {
                 Show(Diagnostics),
             );
             if !self.demo() {
+                add(
+                    "Snippets",
+                    key("⇧ ⌘ X", "Ctrl Shift X"),
+                    I::Script,
+                    Show(Snippets),
+                );
                 add(
                     "Files and transfers",
                     key("⇧ ⌘ U", "Ctrl Shift U"),

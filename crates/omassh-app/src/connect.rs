@@ -209,7 +209,9 @@ fn build(
 impl Plan {
     fn unattended(&mut self) -> Result<(), &'static str> {
         if self.needs_password && self.saved.is_none() {
-            return Err("Use a key or agent for a background connection through a jump host.");
+            return Err(
+                "This host needs a key, agent or direct saved password for background access.",
+            );
         }
         let args = &mut self.args;
         if self.saved.is_some() {
@@ -236,9 +238,22 @@ impl Plan {
     }
 
     pub fn into_sftp(mut self) -> Result<Self, &'static str> {
+        self.background()?;
+        self.args.insert(0, "-s".into());
+        self.args.push("sftp".into());
+        Ok(self)
+    }
+
+    pub fn into_script(mut self) -> Result<Self, &'static str> {
+        self.background()?;
+        // Script bytes go through stdin, never process arguments.
+        self.args.splice(0..0, ["-o".into(), "StdinNull=no".into()]);
+        self.args.extend(["sh".into(), "-s".into()]);
+        Ok(self)
+    }
+
+    fn background(&mut self) -> Result<(), &'static str> {
         self.unattended()?;
-        // A subsystem shares the interactive route and forwarding policy.
-        // Its standard streams carry binary protocol packets.
         let tty = self
             .args
             .iter_mut()
@@ -248,7 +263,6 @@ impl Plan {
         self.args.splice(
             0..0,
             [
-                "-s",
                 "-o",
                 "StrictHostKeyChecking=yes",
                 "-o",
@@ -265,8 +279,7 @@ impl Plan {
             .into_iter()
             .map(OsString::from),
         );
-        self.args.push("sftp".into());
-        Ok(self)
+        Ok(())
     }
 }
 

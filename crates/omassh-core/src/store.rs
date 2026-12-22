@@ -62,7 +62,7 @@ fn load(db: &Connection) -> Result<(String, Catalog)> {
         .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
         .map_err(|_| BROKEN)?
     {
-        1 | 2 => (),
+        1..=3 => (),
         0 => return Err(BROKEN),
         _ => return Err(NEWER),
     }
@@ -84,6 +84,10 @@ fn load(db: &Connection) -> Result<(String, Catalog)> {
         let kind: String = row.get(1).map_err(|_| BROKEN)?;
         let json: String = row.get(2).map_err(|_| BROKEN)?;
         match kind.as_str() {
+            "snippet" => {
+                data.snippets
+                    .insert(id, serde_json::from_str(&json).map_err(|_| BROKEN)?);
+            }
             "tunnel" => {
                 data.tunnels
                     .insert(id, serde_json::from_str(&json).map_err(|_| BROKEN)?);
@@ -173,6 +177,16 @@ impl Catalog {
                 || c.key.contains("PRIVATE KEY-----")
             {
                 return Err("Check the credential types, usernames and key paths.");
+            }
+        }
+        let mut snippet_names = HashSet::new();
+        for (&id, snippet) in &self.snippets {
+            snippet.validate()?;
+            if !ids.insert(id)
+                || id >= self.next
+                || !snippet_names.insert(snippet.name.trim().to_lowercase())
+            {
+                return Err("Give each snippet a unique name.");
             }
         }
         for (&id, t) in &self.tunnels {
@@ -348,12 +362,18 @@ impl Store {
         let original = data;
         let data = staged.as_ref().unwrap_or(original);
         data.validate()?;
-        // Version 1 readers cannot decode a tunnel record. Signal a newer
-        // format instead of corruption, and allow v1 again after the last
-        // rule is removed. The marker and records change atomically.
-        if old.tunnels.is_empty() != data.tunnels.is_empty() {
-            let version = if data.tunnels.is_empty() { 1 } else { 2 };
-            tx.pragma_update(None, "user_version", version)
+        // The minimum reader version changes atomically with the records.
+        let version = |c: &Catalog| {
+            if !c.snippets.is_empty() {
+                3
+            } else if !c.tunnels.is_empty() {
+                2
+            } else {
+                1
+            }
+        };
+        if version(&old) != version(data) {
+            tx.pragma_update(None, "user_version", version(data))
                 .map_err(|_| WRITE)?;
         }
         let revision = Uuid::new_v4().to_string();
@@ -391,6 +411,7 @@ impl Store {
             }
             write_records!(hosts, "host");
             write_records!(tunnels, "tunnel");
+            write_records!(snippets, "snippet");
             tx.execute(
                 "DELETE FROM launches WHERE host NOT IN
                         (SELECT id FROM records WHERE kind='host')",

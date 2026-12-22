@@ -329,13 +329,7 @@ impl Shell {
 
     fn file_plan(&self, host: Id) -> Result<(Launch, Plan), &'static str> {
         let plan = self.launch_plan(host)?.into_sftp()?;
-        let addr = self.ws.catalog.hosts[&host].addr.trim_matches(['[', ']']);
-        let launch = Launch {
-            client: self.client()?.to_owned(),
-            args: plan.args.clone(),
-            saved: plan.saved.clone(),
-            login: format!("{}@{addr}", plan.connection.user),
-        };
+        let launch = self.unattended_launch(host, &plan)?;
         Ok((launch, plan))
     }
 
