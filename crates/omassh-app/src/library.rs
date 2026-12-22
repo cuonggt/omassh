@@ -38,11 +38,13 @@ impl Database {
             .ok_or("Choose a writable desktop folder.")
             .and_then(Store::open)
         {
-            Ok((store, catalog)) => {
-                let mut ws = Workspace::default();
-                ws.catalog = catalog;
-                (Self::Local(store), ws)
-            }
+            Ok((store, catalog)) => (
+                Self::Local(store),
+                Workspace {
+                    catalog,
+                    ..Default::default()
+                },
+            ),
             Err(error) => (Self::Unavailable(error), Workspace::default()),
         }
     }
@@ -151,6 +153,11 @@ impl Shell {
     }
 
     pub fn persist(&mut self, mut next: Catalog, edit: Option<Id>, cx: &mut Context<Self>) {
+        if self.resume.is_none()
+            && let Some(reason) = self.resume_warning
+        {
+            return self.save_failed(reason, cx);
+        }
         let mut store = match &self.database {
             Database::Demo => return self.publish(next, edit, cx),
             Database::Unavailable(reason) => return self.save_failed(reason, cx),
@@ -222,6 +229,7 @@ impl Shell {
             self.return_to = None;
             self.tree_scroll.scroll_to_item(0);
         }
+        self.checkpoint();
         self.dispatch(Cmd::Dismiss, cx);
     }
 
@@ -442,7 +450,9 @@ impl Shell {
                 .child("Storage unavailable")
                 .child(div().text_color(rgb(c.muted)).child(reason));
         }
-        let heading = if empty {
+        let heading = if !self.ws.sessions.is_empty() {
+            "Resume a session"
+        } else if empty {
             "Add your first host"
         } else {
             "Open a session"
@@ -477,6 +487,14 @@ impl Shell {
                     }),
             );
         let mut actions = vec![];
+        if !self.ws.sessions.is_empty() {
+            actions.push((
+                "Switch session",
+                Icon::Term,
+                Cmd::Show(Overlay::Sessions),
+                if mac { "⇧ ⌘ S" } else { "Ctrl Shift S" },
+            ));
+        }
         if !empty {
             actions.push((
                 "Find host",

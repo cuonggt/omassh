@@ -76,6 +76,13 @@ impl Pty {
         ))
     }
 
+    pub fn terminate(&mut self) -> std::io::Result<()> {
+        if let Some(child) = &mut self.child {
+            child.kill()?;
+        }
+        Ok(())
+    }
+
     pub fn resize(&self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
         let _ = self.master.resize(PtySize {
             rows,

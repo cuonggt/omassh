@@ -7,6 +7,7 @@
 //! clipboard, window titles, notifications and shell integration unbound.
 
 use ghostty_sys::*;
+use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,7 @@ const SCROLLBACK_MAX_BYTES: usize = 10_000_000;
 /// place, so a drag selected the cell beside the pointer.
 const SUBPIXEL: f32 = 64.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl From<GhosttyColorRgb> for Rgb {
@@ -47,7 +48,7 @@ impl Rgb {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Theme {
     pub fg: Rgb,
     pub bg: Rgb,
@@ -396,6 +397,63 @@ impl Vt {
     /// Feeds the program's output to the terminal.
     pub fn write(&mut self, bytes: &[u8]) {
         unsafe { ghostty_terminal_vt_write(self.term, bytes.as_ptr(), bytes.len()) };
+    }
+
+    /// Reconstruct the active screen from parsed cells, not an arbitrary byte
+    /// suffix. The terminal's own scrollback limits apply to this history.
+    /// Neither OSC 52 nor replies to past terminal queries are replayed.
+    pub(crate) fn snapshot(&self) -> Option<Vec<u8>> {
+        let options = GhosttyFormatterTerminalOptions {
+            size: size_of::<GhosttyFormatterTerminalOptions>(),
+            emit: GHOSTTY_FORMATTER_FORMAT_VT,
+            unwrap: false,
+            trim: true,
+            extra: GhosttyFormatterTerminalExtra {
+                size: size_of::<GhosttyFormatterTerminalExtra>(),
+                modes: true,
+                scrolling_region: true,
+                keyboard: true,
+                screen: GhosttyFormatterScreenExtra {
+                    size: size_of::<GhosttyFormatterScreenExtra>(),
+                    cursor: true,
+                    style: true,
+                    charsets: true,
+                    kitty_keyboard: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            selection: std::ptr::null(),
+        };
+        // SAFETY: the holder lock keeps the terminal alive and stationary.
+        // Both formatter and output use Ghostty's default allocator.
+        unsafe {
+            let mut formatter = std::ptr::null_mut();
+            if ghostty_formatter_terminal_new(std::ptr::null(), &mut formatter, self.term, options)
+                != GHOSTTY_SUCCESS
+            {
+                return None;
+            }
+            let mut ptr = std::ptr::null_mut();
+            let mut len = 0;
+            let result =
+                ghostty_formatter_format_alloc(formatter, std::ptr::null(), &mut ptr, &mut len);
+            ghostty_formatter_free(formatter);
+            if result != GHOSTTY_SUCCESS || ptr.is_null() {
+                return None;
+            }
+            let output = std::slice::from_raw_parts(ptr, len).to_vec();
+            ghostty_free(std::ptr::null(), ptr, len);
+            Some(output)
+        }
+    }
+
+    pub(crate) fn restore(&mut self, cols: u16, rows: u16, w: u16, h: u16, bytes: &[u8]) {
+        let mut next = Self::new(cols, rows, self.theme.clone());
+        next.resize(cols, rows, w.into(), h.into());
+        next.write(bytes);
+        next.take_replies();
+        *self = next;
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {

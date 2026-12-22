@@ -17,6 +17,7 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features =
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "5"
+tempfile = "3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 
@@ -24,6 +25,5 @@ unicode-width = "0.2"
 capture = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
-tempfile = "3"
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }

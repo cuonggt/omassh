@@ -8,6 +8,8 @@ mod input;
 mod library;
 mod mock;
 mod openssh;
+mod resume;
+use omassh_terminal::holder::State;
 mod theme;
 mod ui;
 mod workspace;
@@ -26,6 +28,7 @@ enum Overlay {
     Hosts,
     New,
     Commands,
+    Sessions,
     Credentials,
     Editor,
     Diagnostics,
@@ -54,6 +57,7 @@ enum Cmd {
     CloseTab(usize),
     Detach(Id),
     End(Id),
+    Reattach(Id),
     Split(Axis),
     SplitHost(usize, Axis),
     Zoom,
@@ -88,6 +92,9 @@ struct Shell {
     ws: Workspace,
     database: library::Database,
     saving: bool,
+    resume: Option<resume::WorkspaceFile>,
+    resume_warning: Option<&'static str>,
+    ending: std::collections::HashSet<Id>,
     import: library::Import,
     terminals: HashMap<Id, Entity<omassh_terminal::TerminalView>>,
     #[cfg(test)]
@@ -131,9 +138,12 @@ impl Shell {
             }
         };
         let (database, ws) = library::Database::startup();
-        Self {
+        let mut shell = Self {
             ws,
             database,
+            resume: None,
+            resume_warning: None,
+            ending: Default::default(),
             import: Default::default(),
             saving: false,
             terminals: HashMap::new(),
@@ -160,6 +170,37 @@ impl Shell {
             screens: HashMap::new(),
             drag: None,
             marked: None,
+        };
+        shell.restore_workspace(cx);
+        if shell.resume.is_some() {
+            cx.observe_window_bounds(window, |s, window, _| {
+                let b = window.window_bounds().get_bounds();
+                s.prefs.window = Some([
+                    b.left().into(),
+                    b.top().into(),
+                    b.size.width.into(),
+                    b.size.height.into(),
+                ]);
+            })
+            .detach();
+            let this = cx.weak_entity();
+            window.on_window_should_close(cx, move |_, cx| {
+                let _ = this.update(cx, |s, _| s.save_workspace_on_close());
+                true
+            });
+            cx.on_app_quit(|s, _| {
+                s.save_workspace_on_close();
+                std::future::ready(())
+            })
+            .detach();
+        }
+        shell
+    }
+
+    fn save_workspace_on_close(&mut self) {
+        self.checkpoint();
+        if self.prefs.window.is_some() || matches!(self.drag, Some(Drag::Sidebar)) {
+            self.save();
         }
     }
 
@@ -265,7 +306,8 @@ impl Shell {
                     .terminals
                     .iter()
                     .filter(|(id, t)| {
-                        self.ws.sessions[id].host == host && t.read(cx).exit.is_none()
+                        self.ws.sessions[id].host == host
+                            && matches!(t.read(cx).state, State::Live | State::Attaching)
                     })
                     .map(|(&id, _)| id)
                     .max();
@@ -285,14 +327,11 @@ impl Shell {
             Select(i) => self.ws.switch(i),
             CloseTab(i) => self.ws.close_tab(i),
             Detach(id) => self.ws.detach(id),
-            End(id) => {
-                if let Some(view) = self.terminals.remove(&id) {
-                    view.update(cx, |term, _| term.stop());
-                }
-                self.ws.end(id);
-                self.screens.remove(&id);
-            }
-            Split(axis) if self.terminal().is_some() => {
+            End(id) => self.end_session(id, cx),
+            Reattach(id) => self.attach_session(id, false, cx),
+            Split(axis)
+                if self.ws.active().is_some() && (!self.demo() || self.terminal().is_some()) =>
+            {
                 self.overlay = Some(Overlay::Review(self.ws.host().unwrap(), Some(axis)));
             }
             Split(axis) => self.ws.split(axis),
@@ -323,6 +362,20 @@ impl Shell {
                 }
             }
             self.save()
+        }
+        if matches!(
+            cmd,
+            ToggleGroup(_)
+                | Visit(_)
+                | Focus(_)
+                | Select(_)
+                | CloseTab(_)
+                | Detach(_)
+                | Zoom
+                | NextPane(_)
+                | NextTab(_)
+        ) {
+            self.checkpoint();
         }
         self.tabs.scroll_to_item(self.ws.current);
         cx.notify();
@@ -368,6 +421,20 @@ impl Shell {
                 );
             }
             add("New credential", "", I::Plus, Edit(Kind::Credential, None));
+        } else if self.overlay == Some(Sessions) {
+            for (&id, session) in self.ws.sessions.iter().rev() {
+                let h = &session.connection;
+                let hint = match self.ws.location(id) {
+                    Some(i) => format!("Tab {}", i + 1),
+                    None => "Detached".to_string(),
+                };
+                add(
+                    &format!("{}   #{}   ·   {}", h.name, id, h.addr),
+                    &hint,
+                    I::Term,
+                    Focus(id),
+                );
+            }
         } else if self.overlay == Some(Commands) {
             let mac = cfg!(target_os = "macos");
             let key = |a: &'static str, b: &'static str| if mac { a } else { b };
@@ -377,6 +444,14 @@ impl Shell {
                 I::Search,
                 Show(Hosts),
             );
+            if !self.ws.sessions.is_empty() {
+                add(
+                    "Switch session",
+                    key("⇧ ⌘ S", "Ctrl Shift S"),
+                    I::Term,
+                    Show(Sessions),
+                );
+            }
             add(
                 "New session",
                 key("⌘ T", "Ctrl Shift T"),
@@ -461,7 +536,10 @@ impl Shell {
                     I::Detach,
                     Detach(id),
                 );
-                if self.terminal().is_some() {
+                if !self.demo() || self.terminal().is_some() {
+                    if !self.demo() {
+                        add("Reattach terminal", "", I::Term, Reattach(id));
+                    }
                     add("End SSH session", "", I::Close, Show(Disconnect(id)));
                 } else {
                     add("End mock session", "exit", I::Close, End(id));
@@ -536,6 +614,7 @@ impl Shell {
 
 fn main() {
     omassh_terminal::askpass::run_if_requested();
+    omassh_terminal::holder::run_if_requested();
     gpui_platform::application().run(move |cx| {
         omassh_terminal::bind_keys(cx);
         cx.bind_keys([KeyBinding::new(
@@ -550,16 +629,20 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu::new("Omassh").items([MenuItem::action("Quit Omassh", Quit)])]);
         let small = cfg!(feature = "capture") && std::env::var_os("OMASSH_SMALL").is_some();
-        let bounds = Bounds::centered(
-            None,
-            if small {
-                size(px(740.), px(470.))
-            } else {
-                size(px(1190.), px(758.))
-            },
-            cx,
-        );
         let capture = cfg!(feature = "capture") && std::env::var_os("OMASSH_CAPTURE").is_some();
+        let bounds = if capture {
+            Bounds::centered(
+                None,
+                if small {
+                    size(px(740.), px(470.))
+                } else {
+                    size(px(1190.), px(758.))
+                },
+                cx,
+            )
+        } else {
+            Settings::initial_bounds(cx)
+        };
         let options = WindowOptions {
             focus: !capture,
             window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -1,0 +1,345 @@
+//! A detached copy of the desktop executable owns exactly one PTY. Its socket
+//! can attach to that PTY or end it, never start another command. No terminal
+//! output or authentication answers are persisted.
+mod client;
+mod server;
+pub use client::State;
+pub(crate) use client::{Link, Reader};
+
+use crate::{Theme, askpass::Password};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::{
+    fs::{DirBuilderExt, MetadataExt},
+    io::AsRawFd,
+    net::{UnixListener, UnixStream},
+};
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const ARG: &str = "--omassh-session-holder-v1";
+const VERSION: &[u8] = b"OmasshPTY\x01";
+const TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_SCREEN: usize = 32 * 1024 * 1024;
+const MAX_INPUT: usize = 1024 * 1024 + 64;
+const ATTACH: u8 = 1;
+const STOP: u8 = 2;
+const INPUT: u8 = 3;
+const SIZE: u8 = 4;
+const SCREEN: u8 = 5;
+const OUTPUT: u8 = 6;
+const EXIT: u8 = 7;
+const BUSY: u8 = 8;
+const THEME: u8 = 9;
+
+/// Stored only in the private workspace file. The socket name incorporates
+/// the profile path so copying a layout cannot adopt another profile's PTY.
+#[derive(Clone, Serialize, Deserialize, Eq, PartialEq, Hash)]
+pub struct Endpoint(Uuid);
+
+#[derive(Serialize, Deserialize)]
+struct Start {
+    endpoint: Endpoint,
+    profile: PathBuf,
+    theme: Theme,
+    login: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Size(pub u16, pub u16, pub u16, pub u16);
+impl Size {
+    fn bytes(self) -> Vec<u8> {
+        [self.0, self.1, self.2, self.3]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+    fn parse(data: &[u8]) -> Result<Self> {
+        ensure!(data.len() == 8, "Invalid grid dimensions");
+        let get = |i| u16::from_le_bytes([data[i], data[i + 1]]);
+        let size = Self(get(0), get(2), get(4), get(6));
+        ensure!(
+            (2..=4096).contains(&size.0)
+                && (1..=2048).contains(&size.1)
+                && u32::from(size.0) * u32::from(size.1) <= 1_000_000,
+            "Grid too large"
+        );
+        Ok(size)
+    }
+}
+
+impl Endpoint {
+    pub fn create() -> Self {
+        Self(Uuid::new_v4())
+    }
+    fn dir(&self, profile: &Path) -> PathBuf {
+        let mut hash = Sha256::new();
+        hash.update(profile.as_os_str().as_encoded_bytes());
+        hash.update(self.0.as_bytes());
+        let name = format!("omassh-{:x}", hash.finalize());
+        #[cfg(unix)]
+        let root = PathBuf::from("/tmp");
+        #[cfg(windows)]
+        let root = std::env::temp_dir();
+        root.join(&name[..39])
+    }
+
+    /// Use an anonymous pipe for the capability and any one-use password.
+    /// Neither appears in process listings, files beside the socket or env.
+    pub fn launch(
+        &self,
+        profile: &Path,
+        executable: &Path,
+        program: &Path,
+        args: &[OsString],
+        password: Option<Password>,
+        theme: Theme,
+    ) -> Result<()> {
+        ensure!(program.is_absolute(), "Expected absolute path");
+        ensure!(
+            password.as_ref().is_none_or(|p| p.value.len() <= 4096),
+            "Password too long for session channel"
+        );
+        let init = Start {
+            endpoint: self.clone(),
+            profile: profile.into(),
+            theme,
+            login: password.as_ref().map(|p| p.login.clone()),
+        };
+        let header = serde_json::to_vec(&init)?;
+        let mut command = Command::new(executable);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000 | 0x00000200);
+        }
+        let dir = self.dir(profile);
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.create(&dir)?;
+        let result = (|| -> Result<()> {
+            let mut child = command
+                .arg(ARG)
+                .arg(program)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let mut pipe = child.stdin.take().context("Missing session pipe")?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            send(&mut pipe, 0, &header)?;
+            if let Some(p) = password {
+                send(&mut pipe, 0, p.value.as_bytes())?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir(dir);
+        }
+        result
+    }
+
+    fn connect(&self, profile: &Path, action: u8) -> Result<UnixStream> {
+        let dir = self.dir(profile);
+        private(&dir)?;
+        let mut stream = UnixStream::connect(dir.join("pty"))?;
+        secure(&stream)?;
+        stream.write_all(VERSION)?;
+        stream.write_all(self.0.as_bytes())?;
+        stream.write_all(&[action])?;
+        let mut version = [0; VERSION.len()];
+        stream.read_exact(&mut version)?;
+        ensure!(version == VERSION, "Incompatible session");
+        Ok(stream)
+    }
+
+    fn status(&self, profile: &Path) -> Option<Option<u32>> {
+        let dir = self.dir(profile);
+        private(&dir).ok()?;
+        let bytes = fs::read(dir.join("exit")).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// Only a confirmed termination or a provably absent holder may be
+    /// forgotten. A timeout or an incompatible version could still be live.
+    pub fn end(&self, profile: &Path) -> Result<()> {
+        let dir = self.dir(profile);
+        if self.status(profile).is_some() {
+            return Ok(());
+        }
+        let mut stream = match self.connect(profile, STOP) {
+            Ok(s) => s,
+            Err(e) if missing(&e) => {
+                // A close can race with startup. Removing an empty directory
+                // atomically prevents a delayed bind (which precedes PTY spawn).
+                // Never infer a dead session just because a socket appeared
+                // between a failed connect and a subsequent filesystem check.
+                if self.status(profile).is_some()
+                    || !dir.try_exists()?
+                    || fs::remove_dir(&dir).is_ok()
+                {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(40));
+                match self.connect(profile, STOP) {
+                    Ok(s) => s,
+                    Err(e)
+                        if e.downcast_ref::<io::Error>().is_some_and(|error| {
+                            error.kind() == io::ErrorKind::ConnectionRefused
+                        }) || self.status(profile).is_some() =>
+                    {
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e) => return Err(e),
+        };
+        let (kind, _) = receive(&mut stream, 32)?;
+        ensure!(kind == EXIT, "Session did not confirm exit");
+        Ok(())
+    }
+
+    pub fn forget(&self, profile: &Path) {
+        let dir = self.dir(profile);
+        if private(&dir).is_ok() {
+            for name in ["pty", "exit"] {
+                let _ = fs::remove_file(dir.join(name));
+            }
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+fn missing(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+        )
+    })
+}
+
+fn private(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(meta.is_dir(), "Invalid session directory");
+    #[cfg(unix)]
+    ensure!(
+        meta.mode() & 0o077 == 0 && meta.uid() == unsafe { libc::geteuid() },
+        "Private directory required"
+    );
+    Ok(())
+}
+
+fn secure(stream: &UnixStream) -> Result<()> {
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    #[cfg(target_os = "macos")]
+    {
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: the stream owns the open descriptor and both out-parameters
+        // are initialized with the platform's uid_t and gid_t.
+        let ok = unsafe {
+            libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid()
+        };
+        ensure!(ok, "Wrong session owner");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut peer = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of_val(&peer) as libc::socklen_t;
+        // SAFETY: the buffer and length describe exactly one ucred.
+        let ok = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut peer as *mut libc::ucred).cast(),
+                &mut len,
+            ) == 0
+                && peer.uid == libc::geteuid()
+        };
+        ensure!(ok, "Wrong session owner");
+    }
+    Ok(())
+}
+
+fn send(writer: &mut impl Write, kind: u8, data: &[u8]) -> io::Result<()> {
+    let mut header = [kind; 5];
+    header[1..].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    writer.write_all(&header)?;
+    writer.write_all(data)
+}
+fn receive(reader: &mut impl Read, max: usize) -> Result<(u8, Vec<u8>)> {
+    let mut header = [0; 5];
+    reader.read_exact(&mut header)?;
+    let len = u32::from_le_bytes(header[1..].try_into().unwrap()) as usize;
+    ensure!(len <= max, "Session packet too large");
+    let mut data = vec![0; len];
+    reader.read_exact(&mut data)?;
+    Ok((header[0], data))
+}
+
+/// Invoked before GPUI or platform menus are initialized. A holder owns no
+/// windows and follows the lifetime of ssh, not the original window server.
+pub fn run_if_requested() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(ARG)) {
+        return;
+    }
+    let result = (|| -> Result<()> {
+        #[cfg(unix)]
+        // SAFETY: setsid only changes this freshly spawned process's session.
+        ensure!(unsafe { libc::setsid() } != -1, "Unable to detach session");
+        let program = PathBuf::from(args.next().context("Missing OpenSSH client")?);
+        ensure!(program.is_absolute(), "Expected absolute path");
+        let mut pipe = io::stdin().lock();
+        let init: Start = serde_json::from_slice(&receive(&mut pipe, 64 * 1024)?.1)?;
+        let password = if let Some(login) = init.login {
+            let bytes = receive(&mut pipe, 4096)?.1;
+            Some(Password {
+                helper: std::env::current_exe()?,
+                login,
+                value: Zeroizing::new(String::from_utf8(bytes)?),
+            })
+        } else {
+            None
+        };
+        drop(pipe);
+        let dir = init.endpoint.dir(&init.profile);
+        private(&dir)?;
+        let result = server::run(
+            &dir,
+            init.endpoint,
+            &program,
+            &args.collect::<Vec<_>>(),
+            password,
+            init.theme,
+        );
+        if result.is_err() {
+            let _ = fs::write(dir.join("exit"), b"null");
+        }
+        let _ = fs::remove_file(dir.join("pty"));
+        result
+    })();
+    std::process::exit(if result.is_ok() { 0 } else { 1 });
+}

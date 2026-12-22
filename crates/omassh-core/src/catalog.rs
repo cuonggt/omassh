@@ -118,7 +118,7 @@ pub struct Resolved {
 
 // New sessions take a snapshot so saving a profile never rewrites who is
 // logged in, even if a detached session is brought back later.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Connection {
     pub name: String,
     pub addr: String,

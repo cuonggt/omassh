@@ -10,6 +10,7 @@ pub struct Settings {
     pub sidebar: bool,
     pub font: u8,
     pub show_addresses: bool,
+    pub window: Option<[f32; 4]>,
 }
 
 impl Default for Settings {
@@ -20,6 +21,7 @@ impl Default for Settings {
             sidebar: true,
             font: 14,
             show_addresses: false,
+            window: None,
         }
     }
 }
@@ -35,6 +37,34 @@ impl Settings {
         s.font = s.font.clamp(11, 22);
         Ok(s)
     }
+    // A removed monitor or changed display scale must not strand a window.
+    pub fn initial_bounds(cx: &App) -> Bounds<Pixels> {
+        let saved = Self::path()
+            .and_then(|p| Self::load(&p).ok())
+            .and_then(|s| s.window);
+        let mut preferred = size(px(1190.), px(758.));
+        if let Some([x, y, w, h]) = saved
+            && w >= 740.
+            && h >= 470.
+        {
+            preferred = size(px(w), px(h));
+            let bounds = Bounds::new(point(px(x), px(y)), preferred);
+            if cx.displays().iter().any(|d| {
+                let screen = d.visible_bounds();
+                bounds.left() >= screen.left()
+                    && bounds.top() >= screen.top()
+                    && bounds.right() <= screen.right()
+                    && bounds.bottom() <= screen.bottom()
+            }) {
+                return bounds;
+            }
+        }
+        if let Some(display) = cx.primary_display() {
+            preferred = preferred.min(&display.visible_bounds().size);
+        }
+        Bounds::centered(None, preferred, cx)
+    }
+
     pub fn path() -> Option<PathBuf> {
         if let Some(dir) = std::env::var_os("OMASSH_APP_HOME") {
             return Some(PathBuf::from(dir).join("settings.json"));

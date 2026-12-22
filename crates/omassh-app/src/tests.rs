@@ -139,6 +139,7 @@ fn desktop_preferences_round_trip_and_unreadable_data_is_reported() {
     let prefs = Settings {
         light: true,
         width: 310.,
+        window: Some([23., 55., 1120., 680.]),
         ..Settings::default()
     };
     prefs.save(&path).unwrap();
@@ -961,4 +962,24 @@ fn selecting_and_replacing_unicode_password_characters_never_exposes_them_in_the
     assert_eq!(e.text(Field::Password), "••••");
     e.set_method(Method::Agent);
     assert!(e.password.is_empty());
+}
+
+#[gpui::test]
+fn the_session_switcher_restores_a_detached_pane_without_a_new_connection(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-w cmd-shift-s"
+    } else {
+        "ctrl-shift-w ctrl-shift-s"
+    });
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Sessions));
+        assert_eq!(s.ws.location(1), None);
+    });
+    cx.simulate_keystrokes("w e b enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.ws.active(), Some(1));
+        assert_eq!(s.ws.sessions.len(), 3);
+        assert_eq!(s.overlay, None);
+    });
 }

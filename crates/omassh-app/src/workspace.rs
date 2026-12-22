@@ -4,17 +4,18 @@ use crate::{
     catalog::{Catalog, Kind},
     mock::{self, Session},
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 pub type Id = usize;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Axis {
     Right,
     Down,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Layout {
     Leaf(Id),
     Pair {
@@ -120,6 +121,7 @@ impl Layout {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Tab {
     pub layout: Layout,
     pub focus: Id,
@@ -133,7 +135,7 @@ pub struct Workspace {
     pub sessions: BTreeMap<Id, Session>,
     pub collapsed: HashSet<Id>,
     pub catalog: Catalog,
-    serial: Id,
+    pub(crate) serial: Id,
 }
 
 impl Workspace {

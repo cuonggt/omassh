@@ -152,7 +152,7 @@ impl Shell {
                     d.bg(rgb(c.base)).font_weight(FontWeight::MEDIUM)
                 })
                 .child(dot(if let Some(t) = self.terminals.get(&tab.focus) {
-                    if t.read(cx).exit.is_some() {
+                    if t.read(cx).state != State::Live {
                         c.dim
                     } else {
                         c.green
@@ -242,6 +242,14 @@ impl Shell {
         bar
     }
 
+    fn finish_drag(&mut self) {
+        match self.drag.take() {
+            Some(Drag::Sidebar) => self.save(),
+            Some(Drag::Divider { .. }) => self.checkpoint(),
+            _ => (),
+        }
+    }
+
     fn heading(&self, name: &'static str, count: usize) -> Div {
         let c = self.prefs.colors();
         row()
@@ -328,7 +336,7 @@ impl Shell {
             let live = self
                 .terminals
                 .iter()
-                .any(|(id, t)| self.ws.sessions[id].host == i && t.read(cx).exit.is_none());
+                .any(|(id, t)| self.ws.sessions[id].host == i && t.read(cx).state == State::Live);
             let label = col()
                 .min_w_0()
                 .flex_1()
@@ -487,7 +495,15 @@ impl Shell {
             )
             .child(tree)
             .child(div().h(px(1.)).bg(rgb(c.line)).my(px(8.)))
-            .child(self.heading("SESSIONS", self.ws.sessions.len()))
+            .child(
+                self.heading("SESSIONS", self.ws.sessions.len())
+                    .cursor_pointer()
+                    .hover(|d| d.text_color(rgb(c.text)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| s.dispatch(Cmd::Show(Overlay::Sessions), cx)),
+                    ),
+            )
             .child(live)
             .child(
                 div()
@@ -524,10 +540,19 @@ impl Shell {
         let s = &self.ws.sessions[&id];
         let h = &s.connection;
         let active = self.ws.active() == Some(id);
+        let state = self.session_state(id, cx);
+        let empty_terminal = matches!(
+            state,
+            Some(State::Ended(_) | State::Lost | State::Unavailable)
+        ) && self
+            .terminals
+            .get(&id)
+            .is_none_or(|t| t.read(cx).visible_text().trim().is_empty());
+        let compact = b.w < 480.;
         let mut header = row()
             .h(px(38.))
-            .px(px(10.))
-            .gap(px(5.))
+            .px(px(if compact { 8. } else { 10. }))
+            .gap(px(if compact { 2. } else { 5. }))
             .bg(rgb(c.raised))
             .flex_none()
             .child(icon(Icon::Term).text_color(rgb(if active { c.blue } else { c.dim })))
@@ -559,31 +584,38 @@ impl Shell {
             })
             .child(spacer());
         if let Some(status) = self.session_label(id, cx) {
-            let exited = status != "SSH";
-            if b.w > 345. || !exited {
+            let exited = matches!(state, Some(State::Ended(_) | State::Lost));
+            let retry = state == Some(State::Unavailable);
+            let live = state == Some(State::Live) && !self.ending.contains(&id);
+            if b.w > 345. || live {
                 header = header.child(
                     row()
                         .flex_none()
                         .gap(px(6.))
                         .px(px(6.))
                         .text_size(px(11.))
-                        .text_color(rgb(if exited { c.amber } else { c.green }))
-                        .child(dot(if exited { c.amber } else { c.green }))
+                        .text_color(rgb(if live { c.green } else { c.amber }))
+                        .child(dot(if live { c.green } else { c.amber }))
                         .child(status),
                 );
             }
-            if exited && b.w > 300. {
+            if (exited || retry) && !empty_terminal && b.w > 300. && !self.ending.contains(&id) {
+                let action = if retry { "Reattach" } else { "Reconnect" };
                 header = header.child(
                     self.button(
                         ("retry", id),
-                        "Reconnect",
-                        Cmd::Show(Overlay::Review(s.host, None)),
+                        action,
+                        if retry {
+                            Cmd::Reattach(id)
+                        } else {
+                            Cmd::Show(Overlay::Review(s.host, None))
+                        },
                         cx,
                     )
                     .px(px(7.))
                     .h(px(24.))
                     .text_color(rgb(c.blue))
-                    .child("Reconnect"),
+                    .child(action),
                 );
             }
             header = header.child(self.tool(
@@ -665,10 +697,47 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     this.ws.focus(id);
+                    this.checkpoint();
                     cx.notify();
                 }),
             )
             .child(header);
+        if let Some(state) = state
+            && empty_terminal
+        {
+            let (message, action, cmd) = match state {
+                State::Unavailable => {
+                    ("Cannot reach this terminal.", "Reattach", Cmd::Reattach(id))
+                }
+                State::Lost => (
+                    "The session process is gone.",
+                    "Review connection",
+                    Cmd::Show(Overlay::Review(s.host, None)),
+                ),
+                _ => (
+                    "The SSH connection ended.",
+                    "Review connection",
+                    Cmd::Show(Overlay::Review(s.host, None)),
+                ),
+            };
+            return pane.child(
+                col()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_color(rgb(c.muted))
+                    .child(message)
+                    .child(
+                        self.button(("recover", id), action, cmd, cx)
+                            .h(px(28.))
+                            .px(px(9.))
+                            .text_color(rgb(c.blue))
+                            .bg(rgb(c.selected))
+                            .child(action),
+                    ),
+            );
+        }
         if let Some(view) = self.terminals.get(&id) {
             return pane.child(
                 div()
@@ -978,7 +1047,7 @@ impl Shell {
             let name = &self.ws.sessions[&id].connection.name;
             return base.pt_0().items_center().child(frame.child(col().w(px(410.)).p(px(20.)).gap(px(16.))
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).truncate().child(format!("End SSH session on {name}?")))
-                .child(div().text_color(rgb(c.muted)).child("This closes the connection and removes its scrollback. Detach to keep it running in Omassh."))
+                .child(div().text_color(rgb(c.muted)).child("This closes the connection and removes its scrollback. Detach or quit Omassh to keep it running."))
                 .child(row().gap(px(8.)).child(spacer())
                     .child(self.button("cancel-end","Cancel",Cmd::Dismiss,cx).px(px(10.)).h(px(30.)).child("Cancel"))
                     .child(self.button("end-now","End session",Cmd::End(id),cx).px(px(10.)).h(px(30.)).bg(rgb(c.selected)).text_color(rgb(c.amber)).child("End session")))));
@@ -1000,6 +1069,7 @@ impl Shell {
         }
         let (title, action) = match overlay {
             Overlay::Commands => ("Search commands", "Run"),
+            Overlay::Sessions => ("Find session by host, address or number", "Switch"),
             Overlay::SshHosts => ("Choose a host for SSH", "Review"),
             Overlay::New if self.demo() => ("New demo session", "Open new"),
             Overlay::New => ("New SSH session", "Review"),
@@ -1015,12 +1085,13 @@ impl Shell {
             .gap(px(2.))
             .p(px(6.));
         if choices.is_empty() {
-            body = body.child(
-                div()
-                    .p_4()
-                    .text_color(rgb(c.dim))
-                    .child("No results. Try a shorter search."),
-            )
+            body = body.child(div().p_4().text_color(rgb(c.dim)).child(
+                if overlay == Overlay::Sessions && self.ws.sessions.is_empty() {
+                    "No sessions yet."
+                } else {
+                    "No results. Try a shorter search."
+                },
+            ))
         }
         for (i, item) in choices.into_iter().enumerate() {
             body = body.child(
@@ -1081,6 +1152,7 @@ impl Shell {
                         .text_color(rgb(c.dim))
                         .child(match overlay {
                             Overlay::Commands => title,
+                            Overlay::Sessions => "Sessions",
                             Overlay::Credentials => "Credentials",
                             _ => {
                                 if cfg!(target_os = "macos") {
@@ -1164,15 +1236,11 @@ impl Render for Shell {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    if matches!(this.drag.take(), Some(Drag::Sidebar)) {
-                        this.save()
-                    }
-                }),
+                cx.listener(|this, _, _, _| this.finish_drag()),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.drag = None),
+                cx.listener(|this, _, _, _| this.finish_drag()),
             )
             .child(self.titlebar(if self.prefs.sidebar { sw } else { 0. }, window, cx));
         if self.prefs.sidebar {
@@ -1239,7 +1307,9 @@ impl Render for Shell {
                     div().text_color(rgb(c.green)).child("Local")
                 },
             );
-        if let Some(msg) = &self.warning {
+        if let Some(msg) = self.resume_warning {
+            footer = footer.child(div().truncate().text_color(rgb(c.amber)).child(msg))
+        } else if let Some(msg) = &self.warning {
             footer = footer.child(div().truncate().child(msg.clone()))
         } else if let Some(i) = self.ws.host() {
             footer = footer.child(

@@ -3938,9 +3938,14 @@ dependencies = [
  "async-channel",
  "ghostty-sys",
  "gpui-pre",
+ "libc",
  "portable-pty",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
  "uds_windows",
+ "uuid",
  "zeroize",
 ]
 

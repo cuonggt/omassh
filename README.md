@@ -4,7 +4,8 @@
 > then `cargo run --locked -p omassh-app`. Save hosts, groups and credentials
 > locally, or [import your CLI database](docs/desktop.md#import-your-cli-database).
 > Choose a host to review the destination and [open an SSH session](docs/desktop.md#connect-with-openssh).
-> Quitting ends live sessions. Your saved connections remain available.
+> [Quit and reopen](docs/desktop.md#resume-your-workspace) to return to the same shells,
+> tabs and splits. Use **End SSH session** to disconnect.
 > The Go client is documented below.
 
 A keyboard-driven SSH client for the terminal — Termius's data model, lazygit's

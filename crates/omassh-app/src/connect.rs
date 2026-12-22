@@ -201,13 +201,32 @@ impl Shell {
     }
 
     pub fn session_label(&self, id: Id, cx: &App) -> Option<&'static str> {
-        let terminal = self.terminals.get(&id)?.read(cx);
-        Some(match terminal.exit {
-            None => "SSH",
-            Some(omassh_terminal::Exit(Some(0))) => "Ended",
-            Some(omassh_terminal::Exit(Some(255))) => "SSH disconnected",
-            Some(_) => "Session ended",
+        use omassh_terminal::holder::State::*;
+        if self.ending.contains(&id) {
+            return Some("Ending…");
+        }
+        Some(match self.session_state(id, cx)? {
+            Live => "SSH",
+            Attaching => "Attaching…",
+            Ended(Some(0)) => "Ended",
+            Ended(Some(255)) => "SSH disconnected",
+            Ended(_) => "Session ended",
+            Lost => "Session lost",
+            Unavailable => "Unavailable",
         })
+    }
+
+    pub fn session_state(&self, id: Id, cx: &App) -> Option<omassh_terminal::holder::State> {
+        self.terminals
+            .get(&id)
+            .map(|t| t.read(cx).state)
+            .or_else(|| {
+                self.resume
+                    .as_ref()?
+                    .handles
+                    .contains_key(&id)
+                    .then_some(omassh_terminal::holder::State::Unavailable)
+            })
     }
 
     fn client(&self) -> Result<&std::path::Path, &'static str> {
@@ -227,6 +246,13 @@ impl Shell {
         let Some(reference) = plan(&self.ws.catalog, host).ok().and_then(|p| p.saved) else {
             return;
         };
+        if self.resume.is_none()
+            && let Some(message) = self.resume_warning
+        {
+            self.connect_error = Some(message);
+            cx.notify();
+            return;
+        }
         if self.client().is_err() {
             return;
         }
@@ -299,6 +325,18 @@ impl Shell {
                 .splice(0..0, [OsString::from("-F"), config.as_os_str().to_owned()]);
             plan
         };
+        if !self.demo() {
+            let executable = std::env::current_exe().map_err(|_| "Cannot locate Omassh.")?;
+            let program = self.client()?.to_owned();
+            let theme = self.prefs.terminal_theme();
+            let id = self.register(host, plan.connection, axis, |endpoint, profile| {
+                endpoint
+                    .launch(profile, &executable, &program, &plan.args, password, theme)
+                    .is_ok()
+            })?;
+            self.attach_session(id, true, cx);
+            return Ok(());
+        }
         let terminal = TerminalView::open(
             self.client()?,
             &plan.args,
@@ -324,6 +362,7 @@ impl Shell {
         let client = self.client();
         let problem = self
             .connect_error
+            .or(self.resume_warning.filter(|_| self.resume.is_none()))
             .or_else(|| details.as_ref().err().copied())
             .or_else(|| client.err());
         let field = |name: &'static str, value: String| {
@@ -397,7 +436,7 @@ impl Shell {
             );
         }
         body=body.child(div().text_size(px(12.)).line_height(px(18.)).text_color(rgb(if problem.is_some(){c.amber}else{c.muted}))
-            .child(problem.unwrap_or("This opens a real SSH session. Verify any new host fingerprint before accepting it. Quitting Omassh ends the session.")));
+            .child(problem.unwrap_or("Verify any new host fingerprint. SSH stays connected when you quit Omassh. Use End session to disconnect.")));
         let action = if problem.is_some() && client.is_err() {
             self.button(
                 "open-ssh-check",

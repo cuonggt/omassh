@@ -1,0 +1,446 @@
+//! The profile owns one layout. The detached processes own the PTYs.
+//! Never serialize a terminal buffer, login secret, command or launch plan.
+use super::{Axis, Id, Settings, Shell, Workspace, catalog, library, mock};
+use crate::workspace::{Layout, Tab};
+use gpui::{AppContext, Context};
+use omassh_terminal::{
+    TerminalView,
+    holder::{Endpoint, State},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+const VERSION: u32 = 1;
+const INVALID: &str = "Cannot restore workspace.json. The original file was kept.";
+const WRITE_ERROR: &str = "Cannot save workspace. Check folder permissions before quitting.";
+
+#[derive(Serialize, Deserialize)]
+struct SavedSession {
+    host: Id,
+    connection: catalog::Connection,
+    endpoint: Endpoint,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    version: u32,
+    sessions: BTreeMap<Id, SavedSession>,
+    tabs: Vec<Tab>,
+    current: usize,
+    collapsed: Vec<Id>,
+    serial: Id,
+}
+
+impl Saved {
+    fn valid(&self, ws: &Workspace) -> bool {
+        fn valid_split(layout: &Layout, keys: &mut HashSet<Id>, serial: Id) -> bool {
+            match layout {
+                Layout::Leaf(_) => true,
+                Layout::Pair {
+                    key,
+                    ratio,
+                    first,
+                    second,
+                    ..
+                } => {
+                    (0.2..=0.8).contains(ratio)
+                        && (1..=serial).contains(key)
+                        && keys.insert(*key)
+                        && valid_split(first, keys, serial)
+                        && valid_split(second, keys, serial)
+                }
+            }
+        }
+        let mut endpoints = HashSet::new();
+        let mut panes = HashSet::new();
+        let mut keys = HashSet::new();
+        self.version == VERSION
+            && self.current < self.tabs.len().max(1)
+            && self.serial < usize::MAX / 2
+            && self.sessions.iter().all(|(id, s)| {
+                (1..=self.serial).contains(id)
+                    && ws.catalog.hosts.contains_key(&s.host)
+                    && endpoints.insert(&s.endpoint)
+            })
+            && self.tabs.iter().all(|tab| {
+                let ids = tab.layout.ids();
+                ids.contains(&tab.focus)
+                    && (!tab.zoom || ids.len() > 1)
+                    && ids
+                        .iter()
+                        .all(|id| self.sessions.contains_key(id) && panes.insert(*id))
+                    && valid_split(&tab.layout, &mut keys, self.serial)
+            })
+    }
+}
+
+pub struct WorkspaceFile {
+    pub profile: PathBuf,
+    pub handles: BTreeMap<Id, Endpoint>,
+    lock: File,
+    last: Vec<u8>,
+}
+
+impl Drop for WorkspaceFile {
+    fn drop(&mut self) {
+        // Release immediately, even if a concurrently spawning child briefly
+        // holds a duplicate descriptor between fork and exec.
+        let _ = self.lock.unlock();
+    }
+}
+
+impl WorkspaceFile {
+    fn open(dir: &Path, ws: &mut Workspace) -> Result<Self, &'static str> {
+        let profile = dir.canonicalize().map_err(|_| WRITE_ERROR)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .read(true)
+            .open(profile.join("workspace.lock"))
+            .map_err(|_| WRITE_ERROR)?;
+        lock.try_lock()
+            .map_err(|_| "Workspace in use. Close the other Omassh window and reopen.")?;
+        let mut file = Self {
+            profile,
+            handles: BTreeMap::new(),
+            lock,
+            last: Vec::new(),
+        };
+        file.last = match fs::read(file.profile.join("workspace.json")) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(file),
+            _ => return Err(INVALID),
+        };
+        let saved: Saved = serde_json::from_slice(&file.last).map_err(|_| INVALID)?;
+        if !saved.valid(ws) {
+            return Err(INVALID);
+        }
+        ws.tabs = saved.tabs;
+        ws.current = saved.current;
+        ws.serial = saved.serial;
+        ws.collapsed = saved
+            .collapsed
+            .into_iter()
+            .filter(|g| ws.catalog.groups.contains_key(g))
+            .collect();
+        for (id, s) in saved.sessions {
+            file.handles.insert(id, s.endpoint);
+            ws.sessions
+                .insert(id, mock::Session::empty(s.host, s.connection));
+        }
+        Ok(file)
+    }
+
+    fn save(&mut self, ws: &Workspace) -> io::Result<()> {
+        let mut collapsed: Vec<_> = ws.collapsed.iter().copied().collect();
+        collapsed.sort_unstable();
+        let saved = Saved {
+            version: VERSION,
+            tabs: ws.tabs.clone(),
+            current: ws.current,
+            collapsed,
+            serial: ws.serial,
+            sessions: self
+                .handles
+                .iter()
+                .map(|(&id, endpoint)| {
+                    let s = &ws.sessions[&id];
+                    (
+                        id,
+                        SavedSession {
+                            host: s.host,
+                            connection: s.connection.clone(),
+                            endpoint: endpoint.clone(),
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let bytes = serde_json::to_vec(&saved)?;
+        if bytes == self.last {
+            return Ok(());
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.profile)?;
+        tmp.write_all(&bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.profile.join("workspace.json"))?;
+        self.last = bytes;
+        Ok(())
+    }
+}
+
+impl Shell {
+    pub fn restore_workspace(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.database, library::Database::Local(_)) {
+            return;
+        }
+        let Some(path) = Settings::path() else { return };
+        match WorkspaceFile::open(path.parent().unwrap(), &mut self.ws) {
+            Err(e) => {
+                self.path = None;
+                self.resume_warning = Some(e);
+            }
+            Ok(file) => {
+                self.resume = Some(file);
+                self.tabs.scroll_to_item(self.ws.current);
+                for id in self.ws.sessions.keys().copied().collect::<Vec<_>>() {
+                    self.attach_session(id, false, cx);
+                }
+            }
+        }
+    }
+
+    pub fn checkpoint(&mut self) {
+        if let Some(file) = &mut self.resume {
+            if file.save(&self.ws).is_err() {
+                self.resume_warning = Some(WRITE_ERROR);
+            } else if self.resume_warning == Some(WRITE_ERROR) {
+                self.resume_warning = None;
+            }
+        }
+    }
+
+    pub fn attach_session(&mut self, id: Id, starting: bool, cx: &mut Context<Self>) {
+        let Some(file) = &self.resume else { return };
+        let Some(endpoint) = file.handles.get(&id) else {
+            return;
+        };
+        if let Some(view) = self.terminals.remove(&id) {
+            view.update(cx, |v, _| v.stop());
+        }
+        let Ok(view) = TerminalView::attach(
+            &file.profile,
+            endpoint.clone(),
+            starting,
+            self.prefs.terminal_theme(),
+            self.prefs.font,
+            cx,
+        ) else {
+            self.resume_warning = Some("Could not open the terminal view. Retry attachment.");
+            return;
+        };
+        cx.subscribe(&view, |_, _, _: &State, cx| cx.notify())
+            .detach();
+        self.terminals.insert(id, view);
+    }
+
+    // Save the capability before spawning. A crash between these steps leaves
+    // a removable missing session, never an unregistered live connection.
+    pub fn register(
+        &mut self,
+        host: Id,
+        connection: catalog::Connection,
+        axis: Option<Axis>,
+        launch: impl FnOnce(&Endpoint, &Path) -> bool,
+    ) -> Result<Id, &'static str> {
+        let file = self
+            .resume
+            .as_mut()
+            .ok_or(self.resume_warning.unwrap_or(WRITE_ERROR))?;
+        let previous = (self.ws.tabs.clone(), self.ws.current);
+        let id = self.ws.open_ssh(host, connection, axis);
+        let endpoint = Endpoint::create();
+        file.handles.insert(id, endpoint.clone());
+        let error = if file.save(&self.ws).is_err() {
+            WRITE_ERROR
+        } else if launch(&endpoint, &file.profile) {
+            return Ok(id);
+        } else {
+            "Could not start the SSH session process. Check the app installation."
+        };
+        file.handles.remove(&id);
+        self.ws.sessions.remove(&id);
+        (self.ws.tabs, self.ws.current) = previous;
+        self.checkpoint();
+        Err(error)
+    }
+
+    pub fn end_session(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(file) = &self.resume else {
+            self.remove_session(id, cx);
+            return;
+        };
+        let Some(endpoint) = file.handles.get(&id).cloned() else {
+            return;
+        };
+        if !self.ending.insert(id) {
+            return;
+        }
+        let profile = file.profile.clone();
+        let task =
+            cx.background_spawn(async move { endpoint.end(&profile).map(|_| (endpoint, profile)) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.ending.remove(&id);
+                if let Ok((endpoint, profile)) = result {
+                    s.resume_warning = None;
+                    if s.overlay == Some(crate::Overlay::Disconnect(id)) {
+                        s.overlay = None;
+                    }
+                    s.resume.as_mut().unwrap().handles.remove(&id);
+                    s.remove_session(id, cx);
+                    s.checkpoint();
+                    if s.resume_warning.is_none() {
+                        endpoint.forget(&profile);
+                    }
+                } else {
+                    s.resume_warning = Some("Could not confirm session exit. Try again.");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_session(&mut self, id: Id, cx: &mut Context<Self>) {
+        if let Some(view) = self.terminals.remove(&id) {
+            view.update(cx, |v, _| v.stop());
+        }
+        self.ws.end(id);
+        self.screens.remove(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn workspace() -> Workspace {
+        Workspace {
+            catalog: mock::sample(),
+            ..Default::default()
+        }
+    }
+
+    fn add(ws: &mut Workspace, file: &mut WorkspaceFile, host: Id, axis: Option<Axis>) -> Id {
+        let id = ws.open_ssh(host, ws.catalog.connect(host), axis);
+        file.handles.insert(id, Endpoint::create());
+        id
+    }
+
+    #[test]
+    fn a_workspace_recovers_focus_zoom_splits_and_detached_sessions_without_terminal_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ws = workspace();
+        let mut file = WorkspaceFile::open(tmp.path(), &mut ws).unwrap();
+        let hidden = add(&mut ws, &mut file, 0, None);
+        let left = add(&mut ws, &mut file, 1, None);
+        let top = add(&mut ws, &mut file, 2, Some(Axis::Right));
+        let bottom = add(&mut ws, &mut file, 3, Some(Axis::Down));
+        let detached = add(&mut ws, &mut file, 4, None);
+        ws.detach(detached);
+        ws.focus(top);
+        ws.tabs[1].layout.resize(top, 0.33);
+        ws.tabs[1].layout.resize(bottom, 0.61);
+        ws.zoom();
+        ws.collapsed.insert(mock::EUROPE);
+        ws.sessions.get_mut(&left).unwrap().input = "never serialize command input".into();
+        ws.catalog.hosts.get_mut(&1).unwrap().profile.key = "secret-file-path".into();
+        file.save(&ws).unwrap();
+        let path = tmp.path().join("workspace.json");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+        let contents = fs::read_to_string(&path).unwrap();
+        assert!(!contents.contains("serialize command"));
+        assert!(!contents.contains("secret-file-path"));
+        let handles = file.handles.clone();
+        drop(file);
+        let mut restored = workspace();
+        restored.catalog.hosts.get_mut(&1).unwrap().name = "renamed".into();
+        let loaded = WorkspaceFile::open(tmp.path(), &mut restored).unwrap();
+        assert!(loaded.handles == handles);
+        assert_eq!(restored.active(), Some(top));
+        assert_eq!(restored.current, 1);
+        assert!(restored.tabs[1].zoom);
+        assert_eq!(restored.tabs[1].layout.ids(), [left, top, bottom]);
+        assert_eq!(
+            serde_json::to_string(&restored.tabs).unwrap(),
+            serde_json::to_string(&ws.tabs).unwrap()
+        );
+        assert_eq!(restored.location(hidden), Some(0));
+        assert_eq!(restored.location(detached), None);
+        assert_eq!(restored.collapsed, ws.collapsed);
+        assert_eq!(restored.sessions[&left].connection.name, "worker-02");
+        assert!(restored.sessions[&left].input.is_empty());
+        restored.focus(detached);
+        assert_eq!(restored.active(), Some(detached));
+        assert_eq!(
+            restored.open_ssh(0, restored.catalog.connect(0), None),
+            detached + 1
+        );
+    }
+
+    #[test]
+    fn one_writer_and_no_partial_restore_or_overwrite_of_invalid_layouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ws = workspace();
+        let mut file = WorkspaceFile::open(tmp.path(), &mut ws).unwrap();
+        add(&mut ws, &mut file, 1, None);
+        add(&mut ws, &mut file, 2, None);
+        file.save(&ws).unwrap();
+        assert!(WorkspaceFile::open(tmp.path(), &mut workspace()).is_err());
+        drop(file);
+        let path = tmp.path().join("workspace.json");
+        let original: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut duplicate = original.clone();
+        duplicate["tabs"][1] = original["tabs"][0].clone();
+        let mut key = original.clone();
+        key["sessions"]["2"]["endpoint"] = original["sessions"]["1"]["endpoint"].clone();
+        let mut future = original.clone();
+        future["version"] = 999.into();
+        let mut focus = original.clone();
+        focus["tabs"][0]["focus"] = 2.into();
+        for text in [
+            "{".into(),
+            duplicate.to_string(),
+            key.to_string(),
+            future.to_string(),
+            focus.to_string(),
+        ] {
+            fs::write(&path, &text).unwrap();
+            let mut next = workspace();
+            assert_eq!(
+                WorkspaceFile::open(tmp.path(), &mut next).err(),
+                Some(INVALID)
+            );
+            assert!(next.tabs.is_empty() && next.sessions.is_empty());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[gpui::test]
+    fn failed_launch_rolls_back_a_split_and_failed_save_never_launches(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update(cx, |s, _| {
+            s.ws = workspace();
+            let mut file = WorkspaceFile::open(tmp.path(), &mut s.ws).unwrap();
+            let id = add(&mut s.ws, &mut file, 0, None);
+            s.resume = Some(file);
+            let launch = s.register(1, s.ws.catalog.connect(1), Some(Axis::Right), |_, _| false);
+            assert!(launch.is_err());
+            assert_eq!(s.ws.tabs[0].layout.ids(), [id]);
+            assert_eq!(s.ws.active(), Some(id));
+            assert_eq!(s.ws.sessions.len(), 1);
+            s.resume.as_mut().unwrap().profile = tmp.path().join("missing");
+            let save = s.register(1, s.ws.catalog.connect(1), None, |_, _| {
+                panic!("untracked session")
+            });
+            assert_eq!(save, Err(WRITE_ERROR));
+            assert_eq!(s.ws.active(), Some(id));
+            assert_eq!(s.resume.as_ref().unwrap().handles.len(), 1);
+        });
+    }
+}

@@ -1,5 +1,5 @@
-//! The terminal in a GPUI window: an entity that owns the terminal state and
-//! the program, and an element that paints one frame of it.
+//! GPUI holds a rendering copy of a persistent terminal or a local PTY for
+//! standalone use. Only the process owning the PTY answers terminal queries.
 //!
 //! Input takes two roads on purpose. Keys that mean something to the
 //! terminal and not to text — Enter, arrows, Escape, F-keys, anything with
@@ -9,6 +9,7 @@
 //! the only road a Vietnamese, Japanese or Chinese input method can compose
 //! on, and the one dead keys (Option-e, e → é) arrive by.
 
+use crate::holder::{Endpoint, Link, Reader, Size, State};
 use crate::pty::Pty;
 use crate::sprites::{self, Sprite};
 use crate::vt::{self, Cell, CursorShape, Frame, Rgb, Select, Theme, Vt};
@@ -35,6 +36,7 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Exit(pub Option<u32>);
 impl EventEmitter<Exit> for TerminalView {}
+impl EventEmitter<State> for TerminalView {}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CellMetrics {
@@ -53,9 +55,16 @@ struct CellMetrics {
 // The only shared handle is Arc<Mutex<Vt>>, never a bare C pointer.
 unsafe impl Send for Vt {}
 
+enum Source {
+    Local(Pty, Box<dyn Read + Send>),
+    Held(Link, Reader),
+}
+
 pub struct TerminalView {
     vt: Arc<Mutex<Vt>>,
     pty: Option<Pty>,
+    link: Option<Link>,
+    pub state: State,
     focus: FocusHandle,
     theme: Theme,
     font_size: Pixels,
@@ -81,39 +90,90 @@ impl TerminalView {
         font_size: u8,
         cx: &mut App,
     ) -> anyhow::Result<Entity<Self>> {
-        let (cols, rows) = (80, 24);
-        let (pty, mut reader) = Pty::spawn(program, args, password, cols, rows)?;
-        let vt = Arc::new(Mutex::new(Vt::new(cols, rows, theme.clone())));
-        let (ping, pinged) = async_channel::bounded::<()>(1);
-        let parser = vt.clone();
-        let replies = pty.input.clone();
-        std::thread::Builder::new()
-            .name("ssh-parse".into())
-            .spawn(move || {
-                let mut buf = vec![0; 64 * 1024];
-                loop {
-                    let n = match reader.read(&mut buf) {
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    let answer = {
-                        let mut vt = parser.lock().unwrap();
-                        vt.write(&buf[..n]);
-                        vt.take_replies()
-                    };
-                    if !answer.is_empty() {
-                        let _ = replies.try_send(answer);
-                    }
-                    // One pending wake-up suffices, even under a continuous flood.
-                    let _ = ping.try_send(());
-                }
-            })?;
+        let (pty, reader) = Pty::spawn(program, args, password, 80, 24)?;
+        Self::start(Source::Local(pty, reader), theme, font_size, cx)
+    }
 
+    pub fn attach(
+        profile: &Path,
+        endpoint: Endpoint,
+        starting: bool,
+        theme: Theme,
+        font_size: u8,
+        cx: &mut App,
+    ) -> anyhow::Result<Entity<Self>> {
+        let (link, reader) = Link::new(profile.to_owned(), endpoint, starting);
+        Self::start(Source::Held(link, reader), theme, font_size, cx)
+    }
+
+    fn start(
+        source: Source,
+        theme: Theme,
+        font_size: u8,
+        cx: &mut App,
+    ) -> anyhow::Result<Entity<Self>> {
+        let vt = Arc::new(Mutex::new(Vt::new(80, 24, theme.clone())));
+        let parser = vt.clone();
+        let (ping, pinged) = async_channel::bounded::<State>(1);
+        let (pty, link, state) = match source {
+            Source::Local(pty, mut reader) => {
+                let replies = pty.input.clone();
+                std::thread::Builder::new()
+                    .name("ssh-parse".into())
+                    .spawn(move || {
+                        let mut buf = vec![0; 64 * 1024];
+                        loop {
+                            let n = match reader.read(&mut buf) {
+                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => n,
+                            };
+                            let answer = {
+                                let mut vt = parser.lock().unwrap();
+                                vt.write(&buf[..n]);
+                                vt.take_replies()
+                            };
+                            if !answer.is_empty() {
+                                let _ = replies.try_send(answer);
+                            }
+                            let _ = ping.try_send(State::Live);
+                        }
+                    })?;
+                (Some(pty), None, State::Live)
+            }
+            Source::Held(link, reader) => {
+                std::thread::Builder::new()
+                    .name("session-screen".into())
+                    .spawn(move || {
+                        let state = reader.run(parser, ping.clone());
+                        let _ = ping.send_blocking(state);
+                    })?;
+                (None, Some(link), State::Attaching)
+            }
+        };
         Ok(cx.new(|cx: &mut Context<Self>| {
             let task = cx.spawn(async move |this, cx| {
-                while pinged.recv().await.is_ok() {
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                while let Ok(update) = pinged.recv().await {
+                    if this
+                        .update(cx, |s, cx| {
+                            if s.state != update {
+                                s.state = update;
+                                cx.emit(update);
+                                if update != State::Live {
+                                    s.link.take();
+                                    let exit = Exit(if let State::Ended(code) = update {
+                                        code
+                                    } else {
+                                        None
+                                    });
+                                    s.exit = Some(exit);
+                                    cx.emit(exit);
+                                }
+                            }
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -122,6 +182,7 @@ impl TerminalView {
                 };
                 let exit = Exit(cx.background_spawn(async move { pty.wait() }).await);
                 let _ = this.update(cx, |s, cx| {
+                    s.state = State::Ended(exit.0);
                     s.exit = Some(exit);
                     cx.emit(exit);
                     cx.notify();
@@ -129,11 +190,13 @@ impl TerminalView {
             });
             Self {
                 vt,
-                pty: Some(pty),
+                pty,
+                link,
+                state,
                 focus: cx.focus_handle(),
                 theme,
                 font_size: px(font_size as f32),
-                told: (cols, rows),
+                told: (0, 0),
                 cell: CellMetrics {
                     width: px(8.),
                     height: px(16.),
@@ -154,9 +217,10 @@ impl TerminalView {
         }))
     }
 
-    // Ending is explicit. A detached pane still owns its process even if
-    // there is no window element referring to it.
+    // Dropping the transport detaches a held terminal. Termination goes
+    // through the separate, acknowledged End session request.
     pub fn stop(&mut self) {
+        self.link.take();
         self.pty.take();
     }
 
@@ -170,6 +234,9 @@ impl TerminalView {
 
     pub fn configure(&mut self, theme: Theme, size: u8, cx: &mut Context<Self>) {
         if theme != self.theme {
+            if let Some(link) = &self.link {
+                link.theme(&theme);
+            }
             self.vt().set_theme(theme.clone());
             self.theme = theme;
         }
@@ -182,21 +249,29 @@ impl TerminalView {
     }
 
     fn write(&self, bytes: &[u8]) {
-        if let Some(pty) = &self.pty {
-            let _ = pty.write(bytes);
+        if self.state == State::Live {
+            if let Some(pty) = &self.pty {
+                let _ = pty.write(bytes);
+            }
+            if let Some(link) = &self.link {
+                let _ = link.write(bytes);
+            }
         }
     }
 
-    fn input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        let Some(pty) = &self.pty else { return };
-        if bytes.is_empty() {
+    pub fn input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if self.state != State::Live || bytes.is_empty() {
             return;
         }
         self.vt().scroll_to_bottom();
         self.vt().clear_selection();
-        if !pty.write(bytes) {
+        if self.pty.as_ref().is_some_and(|p| !p.write(bytes))
+            || self.link.as_ref().is_some_and(|p| !p.write(bytes))
+        {
             // Don't silently splice commands when the remote stops reading.
-            self.pty.take();
+            self.stop();
+            self.state = State::Unavailable;
+            cx.emit(self.state);
             self.exit = Some(Exit(None));
             cx.emit(Exit(None));
         }
@@ -545,11 +620,19 @@ impl TerminalView {
                 (f32::from(cell.width) * scale).round() as u32,
                 (f32::from(cell.height) * scale).round() as u32,
             );
-            self.vt().resize(cols, rows, cw, ch);
-            if let Some(pty) = &self.pty {
-                pty.resize(cols, rows, cw as u16, ch as u16);
+            if let Some(link) = &self.link {
+                // The holder orders resize acknowledgements against output.
+                // Resizing this mirror early could reflow a partial frame.
+                if link.resize(Size(cols, rows, cw as u16, ch as u16)) {
+                    self.told = (cols, rows);
+                }
+            } else {
+                self.vt().resize(cols, rows, cw, ch);
+                if let Some(pty) = &self.pty {
+                    pty.resize(cols, rows, cw as u16, ch as u16);
+                }
+                self.told = (cols, rows);
             }
-            self.told = (cols, rows);
         }
         self.cell = cell;
         // Rows rarely fill the height exactly: what's left goes above and below.

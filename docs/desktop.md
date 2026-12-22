@@ -90,7 +90,7 @@ a separate OS keychain.
    resume the same shell. To disconnect, type `exit` at the remote shell
    or choose **End SSH session** and confirm. After remote exit, inspect
    the last output, reconnect in a new tab or close the ended session.
-   **Quitting Omassh ends all SSH sessions**, including detached ones.
+   **Quitting Omassh keeps live SSH sessions running**, including detached ones.
 
 The review uses the effective username, key and jump route from the host
 and its groups. A resolved key path takes precedence. OpenSSH handles
@@ -106,6 +106,38 @@ program. Copy sends only your selection to the clipboard. Remote OSC 52
 clipboard requests are disabled. Paste respects bracketed paste mode and
 is limited to 1 MiB. Ctrl+C, Ctrl+L, arrows and Escape go to the program.
 Use the zoom shortcut again to restore a zoomed SSH pane.
+
+## Resume your workspace
+
+Close the window or quit Omassh. When you reopen the same desktop profile,
+Omassh restores tab order, split directions and sizes, zoom, the focused
+pane and collapsed groups. The previous window bounds are reused when they
+fit on a connected display. A detached pane stays under **Sessions** until
+you choose it. Click that heading or press **Cmd+Shift+S** on macOS or
+**Ctrl+Shift+S** elsewhere to search by host, address or session number.
+
+Each SSH connection has its own local background process. It keeps the
+terminal, scrollback and running programs in memory while the window is
+closed. Reopening attaches to the same process, including an editor's
+unsaved buffer and output produced while away. There is no second login.
+Use **End SSH session** and confirm to stop a connection before leaving
+your machine. Closing a tab, hiding a pane and quitting all leave it live.
+
+- **Unavailable** means the terminal could not attach. Choose **Reattach**
+  to retry the existing session. Only one window can control a profile.
+- **Ended** or **SSH disconnected** means the client exited. **Session lost**
+  means the background process could not be found. A reboot, logout,
+  network failure or server timeout can end a connection. Review a new
+  connection with **Reconnect**, or close the old record with the square
+  button. Omassh never runs a previous command to recreate a lost shell.
+
+Keep `workspace.json` private. It lives next to `catalog.sqlite3` and
+contains the layout, connection labels and random identifiers that
+authorize local reattachment. It contains no passwords, key material,
+commands or terminal output. Copying the file to another profile does
+not transfer sessions. Omassh replaces it atomically and leaves unreadable
+or newer layouts alone. If a warning appears, close any second instance,
+check folder permissions and keep the original file for recovery.
 
 ## Check OpenSSH
 
@@ -162,6 +194,7 @@ shows the focused pane until there is room again.
 | Choose SSH host | Cmd+Shift+O | Ctrl+Shift+O |
 | Copy or paste in SSH | Cmd+C or Cmd+V | Ctrl+Shift+C or Ctrl+Shift+V |
 | New SSH session | Cmd+T | Ctrl+Shift+T |
+| Switch session, including detached panes | Cmd+Shift+S | Ctrl+Shift+S |
 | Command palette | Cmd+Shift+P | Ctrl+Shift+P |
 | Toggle sidebar | Cmd+B | Ctrl+Shift+B |
 | Settings | Cmd+, | Ctrl+, |
@@ -252,8 +285,8 @@ from saved jump routes and close its sessions, including detached ones.
 
 ## Preferences and tests
 
-The app saves appearance, font size, address visibility, sidebar visibility and
-width in `omassh-desktop/settings.json` under the operating system's config
+The app saves window bounds, appearance, font size, address visibility,
+sidebar visibility and width in `omassh-desktop/settings.json` under the operating system's config
 directory. On macOS this is below `~/Library/Application Support`.
 Set `OMASSH_APP_HOME` to isolate preferences and saved connections.
 An unreadable file is left intact and the footer reports temporary settings.
@@ -269,7 +302,10 @@ GPUI tests use sample data and temporary SQLite catalogs. Keychain write
 and failure tests use an in-memory provider. Run the opt-in Go round trip
 and password login tests with the repository's Go toolchain installed.
 They use temporary credentials, a private loopback server and a scratch
-database created by the real CLI writer.
+database created by the real CLI writer. The password suite also launches
+the real background process, drops the first view, checks output written
+while detached and compares the remote PID and a shell variable after
+reattachment. It checks explicit termination and recovery of exit status.
 
 ```sh
 cargo test --locked -p omassh-core the_go_writer -- --ignored
@@ -315,6 +351,9 @@ migration plans. `library.rs` connects those operations to GPUI.
 handles their commands. Input, workspace rendering and preferences live in
 `input.rs`, `ui.rs` and `theme.rs`. Local discovery lives in `openssh.rs`
 and the status panel in `diagnostics.rs`. The connection review and argument
-builder live in `connect.rs`. The `omassh-terminal` crate runs the client on
-a PTY, parses output on a reader thread with libghostty-vt and draws the
-grid in GPUI. See its [attribution](../crates/omassh-terminal/NOTICE).
+builder live in `connect.rs`. The per-profile lock and versioned workspace
+live in `resume.rs`. The `omassh-terminal` crate starts a headless copy of
+the app for each PTY. Its `holder` module owns the OpenSSH process and
+libghostty-vt state, responds to terminal queries and hands one viewer a
+resized snapshot followed by ordered live output. The GPUI view paints a
+local copy of the grid. See its [attribution](../crates/omassh-terminal/NOTICE).

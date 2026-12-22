@@ -133,3 +133,33 @@ fn clipboard_requests_have_no_local_handler() {
     vt.write(b"\x1b]52;c;aGVsbG8=\x07\x1b]52;c;?\x07");
     assert!(vt.take_replies().is_empty());
 }
+
+#[test]
+fn reattaching_restores_history_colors_and_the_cursor_without_query_replies() {
+    let mut source = vt();
+    for n in 0..110 {
+        source.write(format!("row {n}\r\n").as_bytes());
+    }
+    source.write(b"\x1b[?2004h\x1b[32mready\x1b[6n");
+    let mut client = vt();
+    client.restore(100, 30, 8, 16, &source.snapshot().unwrap());
+    assert_eq!(client.frame().text(), source.frame().text());
+    assert_eq!(client.scrollbar(), source.scrollbar());
+    assert!(client.bracketed_paste());
+    assert!(client.take_replies().is_empty());
+    source.write(b"!");
+    client.write(b"!");
+    assert_eq!(client.frame().text(), source.frame().text());
+}
+
+#[test]
+fn a_late_attachment_recovers_an_unsaved_alternate_screen() {
+    let mut source = vt();
+    source.write(b"shell\r\n\x1b[?1049h\x1b[?1h\x1b[?1000h\x1b[Hdraft \x1b[2;5Hhere");
+    let mut client = vt();
+    client.restore(100, 30, 8, 16, &source.snapshot().unwrap());
+    assert!(client.alt_screen());
+    assert_eq!(client.frame().text(), source.frame().text());
+    assert!(client.mouse_tracking());
+    assert_eq!(key(&mut client, "up"), key(&mut source, "up"));
+}

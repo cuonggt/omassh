@@ -34,7 +34,7 @@ impl Shell {
                 | Overlay::Review(..)
                 | Overlay::Disconnect(_),
             ) => None,
-            None if self.terminal().is_some() => None,
+            None if !self.demo() || self.terminal().is_some() => None,
             Some(_) => Some(&mut self.query),
             None => self.active_mut().map(|s| &mut s.input),
         }
@@ -127,6 +127,7 @@ impl Shell {
             "g" if shortcut && !mac => Some(Edit(Kind::Group, None)),
             "n" if shortcut => Some(Edit(Kind::Host, None)),
             "o" if shortcut && m.shift => Some(Show(SshHosts)),
+            "s" if shortcut && m.shift => Some(Show(Sessions)),
             "i" if shortcut && m.shift => Some(Show(Diagnostics)),
             "l" if shortcut && m.shift => Some(Show(Credentials)),
             "e" if shortcut && mac => self.edit_selected(),
@@ -151,7 +152,8 @@ impl Shell {
         };
         if let Some(cmd) = command {
             self.dispatch(cmd, cx);
-        } else if (self.overlay.is_none() && self.terminal().is_some())
+        } else if (self.overlay.is_none()
+            && (self.terminal().is_some() || (!self.demo() && active.is_some())))
             || self.overlay == Some(Settings)
             || self.marked.is_some()
         {
