@@ -12,7 +12,7 @@ fn click(cx: &mut VisualTestContext, label: &'static str) {
 fn picking_a_host_by_tag_leaves_the_previous_command_intact(cx: &mut TestAppContext) {
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.simulate_keystrokes("l s");
-    click(cx, "Find host or tag");
+    click(cx, "Find host or session");
     cx.simulate_keystrokes("r e d i s");
     shell.read_with(cx, |s, _| {
         assert_eq!(s.overlay, Some(Overlay::Hosts));
@@ -78,7 +78,7 @@ fn clicking_settings_applies_appearance_and_the_sidebar_drag_resizes(cx: &mut Te
 #[gpui::test]
 fn a_second_host_can_join_the_tab_without_changing_the_first_shell(cx: &mut TestAppContext) {
     let (shell, cx) = cx.add_window_view(Shell::new);
-    click(cx, "Find host or tag");
+    click(cx, "Find host or session");
     cx.simulate_keystrokes("r e d i s shift-enter");
     shell.read_with(cx, |s, _| {
         assert_eq!(s.ws.tabs[0].layout.ids(), [1, 4]);
@@ -201,7 +201,7 @@ fn invalid_fields_get_focus_and_the_corrected_host_can_be_found_and_opened(
         assert_eq!(data.hosts[&id].tags, ["api"]);
         assert_eq!(data.path(data.hosts[&id].profile.group), "lab");
     });
-    click(cx, "Find host or tag");
+    click(cx, "Find host or session");
     cx.simulate_keystrokes("c a c h e enter");
     shell.read_with(cx, |s, _| {
         let connection = &s.ws.sessions[&s.ws.active().unwrap()].connection;
@@ -343,7 +343,7 @@ fn editing_from_the_host_picker_keeps_the_active_tab_and_reveals_the_selected_gr
     cx: &mut TestAppContext,
 ) {
     let (shell, cx) = cx.add_window_view(Shell::new);
-    click(cx, "Find host or tag");
+    click(cx, "Find host or session");
     cx.simulate_keystrokes("s t u d i o");
     keys(cx, "cmd-e", "ctrl-shift-h");
     cx.simulate_keystrokes("end 2 enter");
@@ -767,9 +767,44 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
             .next_back()
     };
     let original = dimensions(&before).expect("pty dimensions");
+    cx.simulate_input("printf 'marker-%s\\n' one two three");
+    cx.simulate_keystrokes("enter");
+    wait(cx, "marker-three");
+    keys(cx, "cmd-f", "ctrl-shift-f");
+    cx.simulate_input("marker-");
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.overlay, Some(Overlay::Find(4)));
+        let result = s.terminal().unwrap().read(cx).find_status;
+        assert_eq!((result.current, result.total), (1, 4));
+    });
+    keys(cx, "cmd-g", "enter");
+    assert_eq!(view.read_with(cx, |t, _| t.find_status.current), 2);
+    keys(cx, "cmd-shift-g", "shift-enter");
+    assert_eq!(view.read_with(cx, |t, _| t.find_status.current), 1);
+    // A remote job continues to produce output with the find bar open.
+    view.update(cx, |t, cx| t.input(b"echo mar'ker-'live\r", cx));
+    wait(cx, "marker-live");
+    assert_eq!(view.read_with(cx, |t, _| t.find_status.total), 5);
+    keys(cx, "cmd-a", "ctrl-a");
+    cx.simulate_input("unrelated-query");
+    assert_eq!(view.read_with(cx, |t, _| t.find_status.total), 0);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view.read_with(cx, |t, _| t.find_status.total), 0);
+    assert!(
+        !view
+            .read_with(cx, |t, _| t.visible_text())
+            .contains("unrelated-query")
+    );
+    cx.simulate_input("echo after-$token");
+    cx.simulate_keystrokes("enter");
+    wait(cx, "after-omassh");
     keys(cx, "cmd-w", "ctrl-shift-w");
     shell.read_with(cx, |s, _| assert_eq!(s.ws.location(4), None));
+    view.update(cx, |t, cx| t.input(b"echo detached-$token\r", cx));
+    wait(cx, "detached-omassh");
+    shell.read_with(cx, |s, _| assert!(s.ws.sessions[&4].unread));
     click(cx, "Switch to loopback session 4");
+    shell.read_with(cx, |s, _| assert!(!s.ws.sessions[&4].unread));
     keys(cx, "cmd-b", "ctrl-shift-b");
     keys(cx, "cmd-shift-p", "ctrl-shift-p");
     cx.simulate_keystrokes("e c h o escape");
@@ -981,5 +1016,66 @@ fn the_session_switcher_restores_a_detached_pane_without_a_new_connection(cx: &m
         assert_eq!(s.ws.active(), Some(1));
         assert_eq!(s.ws.sessions.len(), 3);
         assert_eq!(s.overlay, None);
+    });
+}
+
+#[gpui::test]
+fn rename_and_unified_search_keep_the_host_identity_and_original_session(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    keys(cx, "cmd-shift-m", "ctrl-shift-m");
+    cx.simulate_input("Build logs");
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, None);
+        assert_eq!(s.ws.sessions[&1].title(), "Build logs");
+        assert_eq!(s.ws.sessions[&1].connection.name, "web-01");
+        assert_eq!(s.ws.catalog.hosts[&0].name, "web-01");
+    });
+    keys(cx, "cmd-w", "ctrl-shift-w");
+    keys(cx, "cmd-k", "ctrl-shift-k");
+    cx.simulate_input("build logs");
+    shell.read_with(cx, |s, cx| {
+        let choices = s.choices(cx);
+        assert_eq!(choices[0].cmd, crate::Cmd::Focus(1));
+        assert!(choices[0].hint.contains("Detached"));
+    });
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.ws.active(), Some(1));
+        assert_eq!(s.ws.sessions.len(), 3);
+    });
+    click(cx, "Rename session");
+    cx.simulate_input(&"x".repeat(65));
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| assert_eq!(s.overlay, Some(Overlay::Rename(1))));
+    cx.simulate_keystrokes("escape");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.ws.sessions[&1].title(), "Build logs")
+    });
+    keys(cx, "cmd-shift-m", "ctrl-shift-m");
+    cx.simulate_keystrokes("backspace enter");
+    shell.read_with(cx, |s, _| assert_eq!(s.ws.sessions[&1].title(), "web-01"));
+}
+
+#[gpui::test]
+fn unread_output_is_coalesced_and_clears_only_when_its_pane_is_focused(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    shell.update(cx, |s, cx| {
+        s.window_active = true;
+        assert!(!s.record_output(1));
+        assert!(s.record_output(2));
+        assert!(!s.record_output(2));
+        s.dispatch(crate::Cmd::Detach(3), cx);
+        assert!(s.record_output(3));
+        s.dispatch(crate::Cmd::Show(Overlay::Sessions), cx);
+        s.query = "unread".into();
+        assert_eq!(s.choices(cx).len(), 2);
+        s.dispatch(crate::Cmd::Focus(2), cx);
+        assert!(!s.ws.sessions[&2].unread);
+        assert!(s.ws.sessions[&3].unread);
+        s.window_active = false;
+        assert!(s.record_output(2));
+        s.dispatch(crate::Cmd::Focus(3), cx);
+        assert!(!s.ws.sessions[&3].unread);
     });
 }

@@ -5,7 +5,8 @@
 > locally, or [import your CLI database](docs/desktop.md#import-your-cli-database).
 > Choose a host to review the destination and [open an SSH session](docs/desktop.md#connect-with-openssh).
 > [Quit and reopen](docs/desktop.md#resume-your-workspace) to return to the same shells,
-> tabs and splits. Use **End SSH session** to disconnect.
+> tabs and splits. [Search terminal output](docs/desktop.md#find-in-terminal) with
+> Cmd+F or Ctrl+Shift+F. Use **End SSH session** to disconnect.
 > The Go client is documented below.
 
 A keyboard-driven SSH client for the terminal — Termius's data model, lazygit's

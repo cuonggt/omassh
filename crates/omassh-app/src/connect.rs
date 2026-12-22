@@ -240,7 +240,7 @@ impl Shell {
     }
 
     pub fn saved_login(&mut self, cx: &mut Context<Self>) {
-        let Some(Overlay::Review(host, axis)) = self.overlay else {
+        let Some((host, axis, replace)) = self.review_target(self.overlay) else {
             return;
         };
         let Some(reference) = plan(&self.ws.catalog, host).ok().and_then(|p| p.saved) else {
@@ -262,7 +262,7 @@ impl Shell {
             let result = read.await;
             let _ = this.update(cx, |s, cx| {
                 s.saving = false;
-                match result.and_then(|value| s.connect(host, axis, Some(value), cx)) {
+                match result.and_then(|value| s.connect(host, axis, replace, Some(value), cx)) {
                     Ok(()) => s.dispatch(Cmd::Dismiss, cx),
                     Err(message) => {
                         s.connect_error = Some(message);
@@ -279,9 +279,15 @@ impl Shell {
         &mut self,
         host: Id,
         axis: Option<Axis>,
+        replace: Option<Id>,
         secret: Option<Secret>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        if let Some(id) = replace
+            && !self.can_reconnect(id, cx)
+        {
+            return Err("Session changed. Review it again.");
+        }
         let mut plan = plan(&self.ws.catalog, host)?;
         let password = if let Some(value) = secret {
             if plan.saved.is_none() {
@@ -329,7 +335,7 @@ impl Shell {
             let executable = std::env::current_exe().map_err(|_| "Cannot locate Omassh.")?;
             let program = self.client()?.to_owned();
             let theme = self.prefs.terminal_theme();
-            let id = self.register(host, plan.connection, axis, |endpoint, profile| {
+            let id = self.register(host, plan.connection, axis, replace, |endpoint, profile| {
                 endpoint
                     .launch(profile, &executable, &program, &plan.args, password, theme)
                     .is_ok()
@@ -351,12 +357,13 @@ impl Shell {
         cx.subscribe(&terminal, |_, _, _: &omassh_terminal::Exit, cx| cx.notify())
             .detach();
         let id = self.ws.open_ssh(host, plan.connection, axis);
-        self.terminals.insert(id, terminal);
+        self.bind_session(id, terminal, cx);
         Ok(())
     }
 
     pub fn review(&self, host: Id, axis: Option<Axis>, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
+        let reconnect = matches!(self.overlay, Some(Overlay::Recover(_)));
         let details = plan(&self.ws.catalog, host);
         let saved = details.as_ref().is_ok_and(|p| p.saved.is_some());
         let client = self.client();
@@ -436,7 +443,7 @@ impl Shell {
             );
         }
         body=body.child(div().text_size(px(12.)).line_height(px(18.)).text_color(rgb(if problem.is_some(){c.amber}else{c.muted}))
-            .child(problem.unwrap_or("Verify any new host fingerprint. SSH stays connected when you quit Omassh. Use End session to disconnect.")));
+            .child(problem.unwrap_or(if reconnect{"A new login replaces this pane’s old output. Check the current host settings above. Previous commands won’t run again."}else{"Verify any new host fingerprint. SSH stays connected when you quit Omassh. Use End session to disconnect."})));
         let action = if problem.is_some() && client.is_err() {
             self.button(
                 "open-ssh-check",
@@ -448,7 +455,7 @@ impl Shell {
         } else {
             self.button("connect-now", "Connect now", Cmd::ConfirmConnect, cx)
                 .gap(px(8.))
-                .child("Connect")
+                .child(if reconnect { "Reconnect" } else { "Connect" })
                 .child(key("↵", c))
         };
         col()
@@ -465,7 +472,11 @@ impl Shell {
                         div()
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Connect with OpenSSH"),
+                            .child(if reconnect {
+                                "Reconnect in this pane"
+                            } else {
+                                "Connect with OpenSSH"
+                            }),
                     )
                     .child(spacer())
                     .child(
@@ -473,6 +484,7 @@ impl Shell {
                             .text_size(px(12.))
                             .text_color(rgb(c.dim))
                             .child(match axis {
+                                None if reconnect => "Same pane",
                                 None => "New tab",
                                 Some(Axis::Down) => "Split down",
                                 Some(Axis::Right) => "Split right",

@@ -7,8 +7,8 @@ mod sprites;
 mod view;
 mod vt;
 
-pub use view::{Exit, TerminalView, bind_keys};
-pub use vt::{Rgb, Theme};
+pub use view::{Exit, Output, TerminalView, bind_keys};
+pub use vt::{Direction, FindStatus, Rgb, Theme};
 
 #[cfg(test)]
 mod tests;

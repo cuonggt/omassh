@@ -89,7 +89,7 @@ a separate OS keychain.
 5. Close a pane or tab to detach it. Click its row under **Sessions** to
    resume the same shell. To disconnect, type `exit` at the remote shell
    or choose **End SSH session** and confirm. After remote exit, inspect
-   the last output, reconnect in a new tab or close the ended session.
+   the last output, review a new connection in that pane or close the ended session.
    **Quitting Omassh keeps live SSH sessions running**, including detached ones.
 
 The review uses the effective username, key and jump route from the host
@@ -107,6 +107,23 @@ clipboard requests are disabled. Paste respects bracketed paste mode and
 is limited to 1 MiB. Ctrl+C, Ctrl+L, arrows and Escape go to the program.
 Use the zoom shortcut again to restore a zoomed SSH pane.
 
+## Find in terminal
+
+Press **Cmd+F** on macOS or **Ctrl+Shift+F** on Linux and Windows in an
+SSH pane. The find bar replaces the pane header so the PTY keeps its
+size. Type a literal phrase to search the current screen and its
+scrollback. ASCII letters match regardless of case. Soft wraps can split
+a single match over two rows. In a full-screen editor the search follows
+the editor's screen.
+
+The current match is amber and other visible matches are blue. The count
+starts at the newest match. Enter moves toward older output and Shift+Enter
+moves toward newer output. Both wrap at the end. The arrows in the bar,
+Cmd+G and Shift+Cmd+G on macOS, or F3 and Shift+F3 in the bar also navigate.
+Escape closes the bar and returns keyboard input to the shell. The search
+is local and separate from the text selection. Search terms stay in memory
+for the session in this window and are omitted from the saved workspace.
+
 ## Resume your workspace
 
 Close the window or quit Omassh. When you reopen the same desktop profile,
@@ -114,7 +131,22 @@ Omassh restores tab order, split directions and sizes, zoom, the focused
 pane and collapsed groups. The previous window bounds are reused when they
 fit on a connected display. A detached pane stays under **Sessions** until
 you choose it. Click that heading or press **Cmd+Shift+S** on macOS or
-**Ctrl+Shift+S** elsewhere to search by host, address or session number.
+**Ctrl+Shift+S** elsewhere to search by name, host, address or session
+number. The main **Cmd+K** or **Ctrl+Shift+K** picker also includes sessions.
+Server icons identify hosts. Terminal icons identify existing sessions.
+Selecting a session focuses that exact shell, including a detached one.
+
+Click the pencil beside the active session, or press **Cmd+Shift+M** or
+**Ctrl+Shift+M**, to name it. Press Enter to save or Escape to cancel.
+Clear the name and save to use the original host label. Names follow the
+session through detach and relaunch. The host, username and route stay
+independent of the display name.
+
+A blue dot and **New** mark output received while another pane or window
+has focus. A blue tab indicates that at least one of its panes has unread
+output. Search for **unread** in the session switcher to find those panes.
+Focusing a session clears its marker. These indicators track activity while
+the window is open. Restoring a screen or resizing it creates no marker.
 
 Each SSH connection has its own local background process. It keeps the
 terminal, scrollback and running programs in memory while the window is
@@ -129,7 +161,11 @@ your machine. Closing a tab, hiding a pane and quitting all leave it live.
   means the background process could not be found. A reboot, logout,
   network failure or server timeout can end a connection. Review a new
   connection with **Reconnect**, or close the old record with the square
-  button. Omassh never runs a previous command to recreate a lost shell.
+  button. Check the host settings before confirming. Reconnect opens a
+  fresh login in the same pane, preserving its name, tab and split layout.
+  It replaces the previous output. Use **New SSH session** instead if you
+  want to keep the old output visible. Escape cancels the review. Omassh
+  never runs a previous command to recreate a lost shell.
 
 Keep `workspace.json` private. It lives next to `catalog.sqlite3` and
 contains the layout, connection labels and random identifiers that
@@ -190,7 +226,11 @@ shows the focused pane until there is room again.
 | New group | Cmd+Shift+N | Ctrl+Shift+G |
 | Edit current host or selected search result | Cmd+E | Ctrl+Shift+H |
 | Credentials | Cmd+Shift+L | Ctrl+Shift+L |
-| Find host | Cmd+K | Ctrl+Shift+K |
+| Find hosts and sessions | Cmd+K | Ctrl+Shift+K |
+| Find in terminal | Cmd+F | Ctrl+Shift+F |
+| Older or newer match in the bar | Cmd+G or Shift+Cmd+G | F3 or Shift+F3 |
+| Rename session | Cmd+Shift+M | Ctrl+Shift+M |
+| Retry attachment or review reconnect | Cmd+R | Ctrl+Shift+R |
 | Choose SSH host | Cmd+Shift+O | Ctrl+Shift+O |
 | Copy or paste in SSH | Cmd+C or Cmd+V | Ctrl+Shift+C or Ctrl+Shift+V |
 | New SSH session | Cmd+T | Ctrl+Shift+T |
@@ -325,7 +365,7 @@ With the repository's Go toolchain installed, exercise the whole SSH path
 through GPUI. This opt-in test starts a private loopback server, generates
 temporary keys and pins its host key. It uses a dedicated OpenSSH config
 with the agent disabled. It checks interactive commands, a real remote PTY,
-resize, detach, resume, clipboard isolation and exit. It needs no external
+resize, local find and keyboard navigation, detach, resume, clipboard isolation and exit. It needs no external
 host or personal SSH credentials.
 
 ```sh
@@ -356,4 +396,6 @@ live in `resume.rs`. The `omassh-terminal` crate starts a headless copy of
 the app for each PTY. Its `holder` module owns the OpenSSH process and
 libghostty-vt state, responds to terminal queries and hands one viewer a
 resized snapshot followed by ordered live output. The GPUI view paints a
-local copy of the grid. See its [attribution](../crates/omassh-terminal/NOTICE).
+local copy of the grid. Terminal find uses the pinned Ghostty search API.
+See the [terminal attribution](../crates/omassh-terminal/NOTICE).
+Session names, unread markers and the find bar live in `sessions.rs`.

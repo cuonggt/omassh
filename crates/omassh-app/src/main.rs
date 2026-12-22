@@ -9,6 +9,7 @@ mod library;
 mod mock;
 mod openssh;
 mod resume;
+mod sessions;
 use omassh_terminal::holder::State;
 mod theme;
 mod ui;
@@ -29,6 +30,9 @@ enum Overlay {
     New,
     Commands,
     Sessions,
+    Find(Id),
+    Rename(Id),
+    Recover(Id),
     Credentials,
     Editor,
     Diagnostics,
@@ -43,6 +47,8 @@ enum Cmd {
     Show(Overlay),
     RefreshSsh,
     ConfirmConnect,
+    Step(omassh_terminal::Direction),
+    SaveName(Id),
     SavedLogin,
     ChooseDatabase,
     ApplyImport,
@@ -114,6 +120,8 @@ struct Shell {
     form_scroll: ScrollHandle,
     field_layouts: HashMap<Field, (Bounds<Pixels>, ShapedLine)>,
     query: String,
+    query_selected: bool,
+    window_active: bool,
     choice: usize,
     drag: Option<Drag>,
     tabs: ScrollHandle,
@@ -164,6 +172,8 @@ impl Shell {
             form_scroll: ScrollHandle::new(),
             field_layouts: HashMap::new(),
             query: String::new(),
+            query_selected: false,
+            window_active: window.is_window_active(),
             choice: 0,
             tabs: ScrollHandle::new(),
             picker: ScrollHandle::new(),
@@ -172,6 +182,14 @@ impl Shell {
             marked: None,
         };
         shell.restore_workspace(cx);
+        cx.observe_window_activation(window, |s, w, cx| {
+            s.window_active = w.is_window_active();
+            if s.window_active {
+                s.mark_read();
+                cx.notify();
+            }
+        })
+        .detach();
         if shell.resume.is_some() {
             cx.observe_window_bounds(window, |s, window, _| {
                 let b = window.window_bounds().get_bounds();
@@ -218,6 +236,28 @@ impl Shell {
         if self.saving {
             return;
         }
+        if let SaveName(id) = cmd {
+            if self.overlay == Some(Overlay::Rename(id)) {
+                self.save_name(id, cx)
+            }
+            return;
+        }
+        if let Step(direction) = cmd {
+            if let Some(Overlay::Find(id)) = self.overlay {
+                self.query_selected = false;
+                self.update_find(id, Some(direction), cx);
+                cx.notify();
+            } else if let Some(id) = self.ws.active()
+                && self.terminal().is_some()
+            {
+                self.dispatch(Show(Overlay::Find(id)), cx);
+            }
+            return;
+        }
+        if let Some(Overlay::Find(id)) = self.overlay {
+            self.close_find(id, cx);
+        }
+        self.query_selected = false;
         if cmd == SavedLogin {
             return self.saved_login(cx);
         }
@@ -257,10 +297,10 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            SavedLogin | ChooseDatabase | ApplyImport => unreachable!(),
+            SavedLogin | ChooseDatabase | ApplyImport | Step(_) | SaveName(_) => unreachable!(),
             ConfirmConnect => {
-                if let Some(Overlay::Review(host, axis)) = previous
-                    && let Err(message) = self.connect(host, axis, None, cx)
+                if let Some((host, axis, replace)) = self.review_target(previous)
+                    && let Err(message) = self.connect(host, axis, replace, None, cx)
                 {
                     self.connect_error = Some(message);
                     self.overlay = previous;
@@ -276,6 +316,21 @@ impl Shell {
                 }
                 if o == Overlay::Import {
                     self.preview_import(library::legacy_path(), cx);
+                }
+                match o {
+                    Overlay::Find(id) if self.terminals.contains_key(&id) => {
+                        self.ws.focus(id);
+                        self.query = self.ws.sessions[&id].last_find.clone();
+                        self.query_selected = !self.query.is_empty();
+                        self.update_find(id, None, cx);
+                    }
+                    Overlay::Rename(id) if self.ws.sessions.contains_key(&id) => {
+                        self.query = self.ws.sessions[&id].title().into();
+                        self.query_selected = true;
+                    }
+                    Overlay::Recover(id) if !self.can_reconnect(id, cx) => return,
+                    Overlay::Find(_) | Overlay::Rename(_) => return,
+                    _ => (),
                 }
                 self.overlay = Some(o);
                 self.picker.scroll_to_item(0);
@@ -377,6 +432,7 @@ impl Shell {
         ) {
             self.checkpoint();
         }
+        self.mark_read();
         self.tabs.scroll_to_item(self.ws.current);
         cx.notify();
     }
@@ -385,7 +441,7 @@ impl Shell {
         self.ws.sessions.get_mut(&id)
     }
 
-    fn choices(&self) -> Vec<Choice> {
+    fn choices(&self, cx: &App) -> Vec<Choice> {
         use Cmd::*;
         use Icon as I;
         use Overlay::*;
@@ -422,24 +478,12 @@ impl Shell {
             }
             add("New credential", "", I::Plus, Edit(Kind::Credential, None));
         } else if self.overlay == Some(Sessions) {
-            for (&id, session) in self.ws.sessions.iter().rev() {
-                let h = &session.connection;
-                let hint = match self.ws.location(id) {
-                    Some(i) => format!("Tab {}", i + 1),
-                    None => "Detached".to_string(),
-                };
-                add(
-                    &format!("{}   #{}   ·   {}", h.name, id, h.addr),
-                    &hint,
-                    I::Term,
-                    Focus(id),
-                );
-            }
+            self.session_choices(cx, &mut list);
         } else if self.overlay == Some(Commands) {
             let mac = cfg!(target_os = "macos");
             let key = |a: &'static str, b: &'static str| if mac { a } else { b };
             add(
-                "Find host",
+                "Find host or session",
                 key("⌘ K", "Ctrl Shift K"),
                 I::Search,
                 Show(Hosts),
@@ -506,6 +550,28 @@ impl Shell {
                 Show(Settings),
             );
             if let Some(id) = self.ws.active() {
+                if self.terminal().is_some() {
+                    add(
+                        "Find in terminal",
+                        key("⌘ F", "Ctrl Shift F"),
+                        I::Search,
+                        Show(Find(id)),
+                    );
+                }
+                add(
+                    "Rename session",
+                    key("⇧ ⌘ M", "Ctrl Shift M"),
+                    I::Edit,
+                    Show(Rename(id)),
+                );
+                if self.can_reconnect(id, cx) {
+                    add(
+                        "Reconnect in this pane",
+                        key("⌘ R", "Ctrl Shift R"),
+                        I::Route,
+                        Show(Recover(id)),
+                    );
+                }
                 add(
                     "Split right",
                     key("⌘ D", "Ctrl Shift D"),
@@ -537,10 +603,19 @@ impl Shell {
                     Detach(id),
                 );
                 if !self.demo() || self.terminal().is_some() {
-                    if !self.demo() {
-                        add("Reattach terminal", "", I::Term, Reattach(id));
+                    if !self.demo() && self.session_state(id, cx) == Some(State::Unavailable) {
+                        add(
+                            "Reattach terminal",
+                            key("⌘ R", "Ctrl Shift R"),
+                            I::Term,
+                            Reattach(id),
+                        );
                     }
-                    add("End SSH session", "", I::Close, Show(Disconnect(id)));
+                    if self.can_reconnect(id, cx) {
+                        add("Close ended session", "", I::Close, End(id));
+                    } else {
+                        add("End SSH session", "", I::Close, Show(Disconnect(id)));
+                    }
                 } else {
                     add("End mock session", "exit", I::Close, End(id));
                 }
@@ -576,7 +651,7 @@ impl Shell {
             }
             for (&id, s) in &self.ws.sessions {
                 add(
-                    &format!("Focus {}  #{}", s.connection.name, id),
+                    &format!("Focus {}  #{}", s.title(), id),
                     "Session",
                     I::Term,
                     Focus(id),
@@ -606,6 +681,9 @@ impl Shell {
                     ))
                 }
             }
+        }
+        if self.overlay == Some(Hosts) {
+            self.session_choices(cx, &mut list);
         }
         list.sort_by_key(|x| x.0);
         list.into_iter().map(|(_, choice)| choice).collect()

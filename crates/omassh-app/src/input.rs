@@ -3,12 +3,13 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 impl Shell {
-    fn edit_selected(&self) -> Option<Cmd> {
+    fn edit_selected(&self, cx: &App) -> Option<Cmd> {
         if matches!(
             self.overlay,
-            Some(Overlay::Hosts | Overlay::New | Overlay::SshHosts)
+            Some(Overlay::Hosts | Overlay::New | Overlay::SshHosts | Overlay::Sessions)
         ) {
-            match self.choices().get(self.choice)?.cmd {
+            match self.choices(cx).get(self.choice)?.cmd {
+                Cmd::Focus(id) => Some(Cmd::Edit(Kind::Host, Some(self.ws.sessions[&id].host))),
                 Cmd::Visit(i) | Cmd::Open(i) | Cmd::Show(Overlay::Review(i, _)) => {
                     Some(Cmd::Edit(Kind::Host, Some(i)))
                 }
@@ -32,6 +33,7 @@ impl Shell {
                 | Overlay::Import
                 | Overlay::Diagnostics
                 | Overlay::Review(..)
+                | Overlay::Recover(_)
                 | Overlay::Disconnect(_),
             ) => None,
             None if !self.demo() || self.terminal().is_some() => None,
@@ -42,6 +44,11 @@ impl Shell {
     fn edited(&mut self, cx: &mut Context<Self>) {
         if self.editor.is_some() {
             self.revalidate();
+            cx.notify();
+            return;
+        }
+        if let Some(Overlay::Find(id)) = self.overlay {
+            self.update_find(id, None, cx);
             cx.notify();
             return;
         }
@@ -88,10 +95,12 @@ impl Shell {
             }
             return;
         }
-        if let Some(dialog @ (Review(..) | Disconnect(_))) = self.overlay {
+        if let Some(dialog @ (Review(..) | Recover(_) | Disconnect(_))) = self.overlay {
             match (key, dialog) {
-                ("enter", Review(..)) if m.secondary(cx) => self.dispatch(SavedLogin, cx),
-                ("enter", Review(..)) => self.dispatch(ConfirmConnect, cx),
+                ("enter", Review(..) | Recover(_)) if m.secondary(cx) => {
+                    self.dispatch(SavedLogin, cx)
+                }
+                ("enter", Review(..) | Recover(_)) => self.dispatch(ConfirmConnect, cx),
                 ("enter", Disconnect(id)) => self.dispatch(End(id), cx),
                 ("escape", _) => self.dispatch(Dismiss, cx),
                 ("w", _) if shortcut => self.dispatch(Dismiss, cx),
@@ -113,7 +122,48 @@ impl Shell {
             return;
         }
         let active = self.ws.active();
+        let finding = matches!(self.overlay, Some(Find(_)));
+        let renaming = matches!(self.overlay, Some(Rename(_)));
+        if (finding || renaming) && self.marked.is_some() {
+            return;
+        }
+        if (finding || renaming) && key == "a" && m.secondary(cx) {
+            self.query_selected = !self.query.is_empty();
+            cx.notify();
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         let command = match key {
+            "enter" if renaming => {
+                if let Some(Rename(id)) = self.overlay {
+                    Some(SaveName(id))
+                } else {
+                    None
+                }
+            }
+            "enter" | "up" | "down" | "f3" if finding => Some(Step(if m.shift || key == "up" {
+                omassh_terminal::Direction::Newer
+            } else {
+                omassh_terminal::Direction::Older
+            })),
+            "g" if mac
+                && shortcut
+                && !renaming
+                && (finding || self.overlay.is_none())
+                && self.terminal().is_some() =>
+            {
+                Some(Step(if m.shift {
+                    omassh_terminal::Direction::Newer
+                } else {
+                    omassh_terminal::Direction::Older
+                }))
+            }
+            "f" if shortcut && self.terminal().is_some() => active.map(|id| Show(Find(id))),
+            "m" if shortcut && m.shift => active.map(|id| Show(Rename(id))),
+            "r" if shortcut && self.overlay.is_none() => {
+                active.and_then(|id| self.recovery(id, cx))
+            }
             "escape" if self.overlay.is_some() => Some(Dismiss),
             "escape"
                 if self.terminal().is_none()
@@ -130,8 +180,8 @@ impl Shell {
             "s" if shortcut && m.shift => Some(Show(Sessions)),
             "i" if shortcut && m.shift => Some(Show(Diagnostics)),
             "l" if shortcut && m.shift => Some(Show(Credentials)),
-            "e" if shortcut && mac => self.edit_selected(),
-            "h" if shortcut && !mac => self.edit_selected(),
+            "e" if shortcut && mac => self.edit_selected(cx),
+            "h" if shortcut && !mac => self.edit_selected(cx),
             "k" if shortcut => Some(Show(Hosts)),
             "p" if shortcut && m.shift => Some(Show(Commands)),
             "t" if shortcut => Some(Show(New)),
@@ -163,8 +213,9 @@ impl Shell {
                 self.replace_text_in_range(None, &text, window, cx);
             }
         } else if key == "backspace" || (key == "u" && m.control) {
+            let all = std::mem::take(&mut self.query_selected);
             if let Some(field) = self.field() {
-                if m.secondary(cx) || key == "u" {
+                if all || m.secondary(cx) || key == "u" {
                     field.clear()
                 } else if let Some((i, _)) = field.grapheme_indices(true).next_back() {
                     field.truncate(i)
@@ -173,7 +224,7 @@ impl Shell {
             self.edited(cx);
         } else if matches!(key, "up" | "down") {
             if self.overlay.is_some() {
-                self.choice = workspace::wrap(self.choice, self.choices().len(), key == "up");
+                self.choice = workspace::wrap(self.choice, self.choices(cx).len(), key == "up");
                 self.picker.scroll_to_item(self.choice);
             } else if let Some(s) = self.active_mut() {
                 s.recall(key == "up");
@@ -181,8 +232,14 @@ impl Shell {
             cx.notify()
         } else if key == "enter" {
             if self.overlay.is_some() {
-                if let Some(choice) = self.choices().get(self.choice) {
+                if let Some(choice) = self.choices(cx).get(self.choice) {
                     let action = match choice.cmd {
+                        Focus(id) if m.alt && self.overlay == Some(Hosts) => {
+                            SplitHost(self.ws.sessions[&id].host, Axis::Down)
+                        }
+                        Focus(id) if m.shift && self.overlay == Some(Hosts) => {
+                            SplitHost(self.ws.sessions[&id].host, Axis::Right)
+                        }
                         Show(Review(host, _)) if m.alt => Show(Review(host, Some(Axis::Down))),
                         Show(Review(host, _)) if m.shift => Show(Review(host, Some(Axis::Right))),
                         Visit(host) | Open(host) if m.alt => SplitHost(host, Axis::Down),
@@ -255,7 +312,11 @@ impl EntityInputHandler for Shell {
         }
         let end = self.field()?.encode_utf16().count();
         Some(UTF16Selection {
-            range: end..end,
+            range: if self.query_selected {
+                0..end
+            } else {
+                end..end
+            },
             reversed: false,
         })
     }
@@ -336,10 +397,13 @@ impl EntityInputHandler for Shell {
             self.edited(cx);
             return;
         }
+        let all = std::mem::take(&mut self.query_selected);
         let Some(field) = self.field() else { return };
-        let r = replace
-            .map(|r| range(field, r))
-            .unwrap_or(field.len()..field.len());
+        let r = replace.map(|r| range(field, r)).unwrap_or(if all {
+            0..field.len()
+        } else {
+            field.len()..field.len()
+        });
         let insert: String = text.chars().filter(|c| !c.is_control()).take(256).collect();
         if field.len() - r.len() + insert.len() > 1024 {
             return;

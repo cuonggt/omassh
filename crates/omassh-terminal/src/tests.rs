@@ -163,3 +163,101 @@ fn a_late_attachment_recovers_an_unsaved_alternate_screen() {
     assert!(client.mouse_tracking());
     assert_eq!(key(&mut client, "up"), key(&mut source, "up"));
 }
+
+fn find(t: &mut Vt, text: &str, step: Option<crate::Direction>) -> crate::FindStatus {
+    for _ in 0..500 {
+        let result = t.find(text, step);
+        assert!(!result.failed);
+        if !result.pending {
+            return result;
+        }
+    }
+    panic!("search did not converge")
+}
+
+#[test]
+fn find_wraps_through_restored_scrollback_without_changing_the_selection() {
+    use crate::Direction::*;
+    let mut v = Vt::new(40, 5, theme());
+    v.write(b"oldest MATCH\r\n");
+    for _ in 0..50 {
+        v.write(b"history\r\n");
+    }
+    v.write(b"more match and newest Match");
+    let mut v2 = vt();
+    v2.restore(40, 5, 8, 16, &v.snapshot().unwrap());
+    let found = find(&mut v2, "match", None);
+    assert_eq!((found.current, found.total), (1, 3));
+    let frame = v2.frame();
+    let colored = |color| {
+        frame
+            .rows
+            .iter()
+            .flatten()
+            .filter(|c| c.bg == Some(Rgb::hex(color)))
+            .count()
+    };
+    assert_eq!(colored(0xf3c472), 5);
+    assert_eq!(colored(0x334f79), 5);
+    assert!(v2.selection_text().is_none());
+    assert_eq!(find(&mut v2, "match", Some(Newer)).current, 3);
+    assert!(v2.frame().text().contains("oldest MATCH"));
+    assert_eq!(find(&mut v2, "match", Some(Older)).current, 1);
+    assert!(v2.frame().text().contains("newest Match"));
+    assert_eq!(find(&mut v2, "absent", None).total, 0);
+    assert_eq!(find(&mut v2, "", None), crate::FindStatus::default());
+    assert!(v2.frame().rows.iter().flatten().all(|c| c.bg.is_none()));
+    assert!(v2.take_replies().is_empty());
+}
+
+#[test]
+fn find_handles_unicode_soft_wraps_live_output_and_screen_changes() {
+    let mut v = Vt::new(10, 5, theme());
+    v.write("12345678café".as_bytes());
+    assert_eq!(find(&mut v, "café", None).total, 1);
+    assert_eq!(
+        v.frame()
+            .rows
+            .iter()
+            .flatten()
+            .filter(|c| c.bg.is_some())
+            .count(),
+        4
+    );
+    v.resize(34, 5, 8, 16);
+    v.write(" café".as_bytes());
+    assert_eq!(find(&mut v, "café", None).total, 2);
+    v.write(b"\x1b[?1049h\x1b[Heditor");
+    assert_eq!(find(&mut v, "café", None).total, 0);
+    v.write(b"\x1b[?1049l");
+    assert_eq!(find(&mut v, "café", None).total, 2);
+}
+
+#[test]
+fn search_advances_through_large_histories_and_handles_a_new_query() {
+    let mut t = vt();
+    for n in 0..9_500 {
+        t.write(format!("deployment {n:04}   check   healthy\r\n").as_bytes());
+    }
+    let _ = t.find("check", None);
+    let result = find(&mut t, "deployment 0001", None);
+    assert_eq!((result.current, result.total), (1, 1));
+    assert!(t.frame().text().contains("deployment 0001"));
+    assert_eq!(find(&mut t, "healthy", None).total, 9500);
+    t.write(b"deployment 9500   check   healthy\r\n");
+    assert_eq!(find(&mut t, "healthy", None).total, 9501);
+}
+
+#[test]
+fn snapshot_and_resize_are_not_unread_output() {
+    let mut t = vt();
+    t.write(b"previous content");
+    let bytes = t.snapshot().unwrap();
+    let mut reader = vt();
+    reader.restore(100, 30, 8, 16, &bytes);
+    reader.resize(55, 25, 8, 16);
+    assert!(!reader.output_pending);
+    reader.write(b"new");
+    assert!(reader.output_pending);
+    assert_eq!(find(&mut reader, "new", None).total, 1);
+}

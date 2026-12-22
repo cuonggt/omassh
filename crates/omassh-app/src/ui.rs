@@ -110,7 +110,7 @@ impl Shell {
         if width > 0. {
             left = left.child(self.tool(
                 "search",
-                "Find host",
+                "Search hosts and sessions",
                 Icon::Search,
                 Cmd::Show(Overlay::Hosts),
                 cx,
@@ -132,9 +132,10 @@ impl Shell {
         for (i, tab) in self.ws.tabs.iter().enumerate() {
             let active = i == self.ws.current;
             let ids = tab.layout.ids();
-            let name = &self.ws.sessions[&ids[0]].connection.name;
+            let name = self.ws.sessions[&tab.focus].title();
+            let unread = ids.iter().any(|id| self.ws.sessions[id].unread);
             let label = if ids.len() == 1 {
-                name.clone()
+                name.to_owned()
             } else {
                 format!("{} +{}", name, ids.len() - 1)
             };
@@ -151,7 +152,9 @@ impl Shell {
                 .when(active, |d| {
                     d.bg(rgb(c.base)).font_weight(FontWeight::MEDIUM)
                 })
-                .child(dot(if let Some(t) = self.terminals.get(&tab.focus) {
+                .child(dot(if unread {
+                    c.blue
+                } else if let Some(t) = self.terminals.get(&tab.focus) {
                     if t.read(cx).state != State::Live {
                         c.dim
                     } else {
@@ -160,7 +163,15 @@ impl Shell {
                 } else {
                     c.dim
                 }))
-                .child(div().max_w(px(175.)).truncate().child(label))
+                .child(
+                    div()
+                        .max_w(px(175.))
+                        .truncate()
+                        .when(unread, |d| {
+                            d.text_color(rgb(c.blue)).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .child(label),
+                )
                 .child(
                     self.tool(
                         ("close-tab", i),
@@ -382,7 +393,7 @@ impl Shell {
             live = live.child(
                 self.button(
                     ("session", id),
-                    format!("Switch to {} session {id}", h.name),
+                    format!("Switch to {} session {id}", s.title()),
                     Cmd::Focus(id),
                     cx,
                 )
@@ -402,7 +413,20 @@ impl Shell {
                     col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(h.name.clone()))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .when(s.unread, |r| r.child(dot(c.blue)))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .when(s.unread, |d| {
+                                            d.text_color(rgb(c.blue))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        })
+                                        .child(s.title().to_owned()),
+                                ),
+                        )
                         .child(
                             div()
                                 .truncate()
@@ -421,12 +445,27 @@ impl Shell {
                                 }),
                         ),
                 )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(c.dim))
-                        .child(format!("#{id}")),
-                ),
+                .when(active, |d| {
+                    d.child(self.tool(
+                        ("rename", id),
+                        "Rename session",
+                        Icon::Edit,
+                        Cmd::Show(Overlay::Rename(id)),
+                        cx,
+                    ))
+                })
+                .when(!active, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(if s.unread { c.blue } else { c.dim }))
+                            .child(if s.unread {
+                                "New".to_string()
+                            } else {
+                                format!("#{id}")
+                            }),
+                    )
+                }),
             );
         }
         b.element()
@@ -435,27 +474,32 @@ impl Shell {
             .px(px(9.))
             .pb(px(6.))
             .child(
-                self.button("find", "Find host or tag", Cmd::Show(Overlay::Hosts), cx)
-                    .h(px(33.))
-                    .flex_none()
-                    .mb(px(12.))
-                    .mt(px(4.))
-                    .gap(px(7.))
-                    .px(px(9.))
-                    .bg(rgb(c.base))
-                    .text_color(rgb(c.dim))
-                    .text_size(px(12.))
-                    .child(icon(Icon::Search).size(px(14.)))
-                    .child(div().truncate().child("Find host or tag"))
-                    .child(spacer())
-                    .child(key(
-                        if cfg!(target_os = "macos") {
-                            "⌘ K"
-                        } else {
-                            "Ctrl ⇧ K"
-                        },
-                        c,
-                    )),
+                self.button(
+                    "find",
+                    "Find host or session",
+                    Cmd::Show(Overlay::Hosts),
+                    cx,
+                )
+                .h(px(33.))
+                .flex_none()
+                .mb(px(12.))
+                .mt(px(4.))
+                .gap(px(7.))
+                .px(px(9.))
+                .bg(rgb(c.base))
+                .text_color(rgb(c.dim))
+                .text_size(px(12.))
+                .child(icon(Icon::Search).size(px(14.)))
+                .child(div().truncate().child("Find host or session"))
+                .child(spacer())
+                .child(key(
+                    if cfg!(target_os = "macos") {
+                        "⌘ K"
+                    } else {
+                        "Ctrl ⇧ K"
+                    },
+                    c,
+                )),
             )
             .child(
                 row()
@@ -522,7 +566,7 @@ impl Shell {
                     ),
             )
     }
-    fn input_target(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn input_target(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let entity = cx.entity();
         let focus = self.focus.clone();
         canvas(
@@ -599,6 +643,15 @@ impl Shell {
                         .child(status),
                 );
             }
+            if b.w > 512. && !empty_terminal && self.terminals.contains_key(&id) {
+                header = header.child(self.tool(
+                    ("find-terminal", id),
+                    "Find in terminal",
+                    Icon::Search,
+                    Cmd::Show(Overlay::Find(id)),
+                    cx,
+                ));
+            }
             if (exited || retry) && !empty_terminal && b.w > 300. && !self.ending.contains(&id) {
                 let action = if retry { "Reattach" } else { "Reconnect" };
                 header = header.child(
@@ -608,7 +661,7 @@ impl Shell {
                         if retry {
                             Cmd::Reattach(id)
                         } else {
-                            Cmd::Show(Overlay::Review(s.host, None))
+                            Cmd::Show(Overlay::Recover(id))
                         },
                         cx,
                     )
@@ -684,6 +737,9 @@ impl Shell {
             Cmd::Detach(id),
             cx,
         ));
+        if self.overlay == Some(Overlay::Find(id)) {
+            header = self.find_bar(id, b.w, cx);
+        }
         let pane = b
             .element()
             .flex()
@@ -696,9 +752,9 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
-                    this.ws.focus(id);
-                    this.checkpoint();
-                    cx.notify();
+                    if this.ws.active() != Some(id) {
+                        this.dispatch(Cmd::Focus(id), cx);
+                    }
                 }),
             )
             .child(header);
@@ -712,12 +768,17 @@ impl Shell {
                 State::Lost => (
                     "The session process is gone.",
                     "Review connection",
-                    Cmd::Show(Overlay::Review(s.host, None)),
+                    Cmd::Show(Overlay::Recover(id)),
+                ),
+                State::Ended(Some(255)) => (
+                    "OpenSSH disconnected.",
+                    "Review connection",
+                    Cmd::Show(Overlay::Recover(id)),
                 ),
                 _ => (
                     "The SSH connection ended.",
                     "Review connection",
-                    Cmd::Show(Overlay::Review(s.host, None)),
+                    Cmd::Show(Overlay::Recover(id)),
                 ),
             };
             return pane.child(
@@ -1037,7 +1098,13 @@ impl Shell {
             .border_color(rgb(c.line))
             .bg(rgb(c.raised))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if let Overlay::Review(host, axis) = overlay {
+        if let Overlay::Rename(id) = overlay {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.rename_dialog(id, cx)));
+        }
+        if let Some((host, axis, _)) = self.review_target(Some(overlay)) {
             return base
                 .pt_0()
                 .items_center()
@@ -1074,9 +1141,9 @@ impl Shell {
             Overlay::New if self.demo() => ("New demo session", "Open new"),
             Overlay::New => ("New SSH session", "Review"),
             Overlay::Credentials => ("Search credentials", "Edit"),
-            _ => ("Find host, address or tag", "Open"),
+            _ => ("Find hosts, sessions, addresses or tags", "Open"),
         };
-        let choices = self.choices();
+        let choices = self.choices(cx);
         let mut body = col()
             .id("picker")
             .max_h(px(262.))
@@ -1311,6 +1378,23 @@ impl Render for Shell {
             footer = footer.child(div().truncate().text_color(rgb(c.amber)).child(msg))
         } else if let Some(msg) = &self.warning {
             footer = footer.child(div().truncate().child(msg.clone()))
+        } else if let Some(Overlay::Find(id)) = self.overlay {
+            let h = &self.ws.sessions[&id].connection;
+            let identity = if h.user.is_empty() {
+                h.addr.clone()
+            } else {
+                format!("{}@{}", h.user, h.addr)
+            };
+            footer = footer.child(div().min_w_0().truncate().child(identity));
+            if w > 900. {
+                footer = footer
+                    .child(key("↵", c))
+                    .child("Older")
+                    .child(key("⇧ ↵", c))
+                    .child("Newer")
+                    .child(key("Esc", c))
+                    .child("Close");
+            }
         } else if let Some(i) = self.ws.host() {
             footer = footer.child(
                 div().ml(px(12.)).min_w_0().truncate().child(
@@ -1371,7 +1455,9 @@ impl Render for Shell {
         content = content.child(footer);
         if let Some(e) = &self.editor {
             content = content.child(self.editor_modal(e, w, h, cx));
-        } else if let Some(o) = self.overlay {
+        } else if let Some(o) = self.overlay
+            && !matches!(o, Overlay::Find(_))
+        {
             content = content.child(self.modal(o, cx))
         }
         if self.saving {
@@ -1385,7 +1471,10 @@ impl Render for Shell {
                     .items_center()
                     .justify_center()
                     .child(div().rounded_md().bg(rgb(c.raised)).px_4().py_2().child(
-                        if matches!(self.overlay, Some(Overlay::Review(..))) {
+                        if matches!(
+                            self.overlay,
+                            Some(Overlay::Review(..) | Overlay::Recover(_))
+                        ) {
                             "Checking keychain…"
                         } else {
                             "Saving…"

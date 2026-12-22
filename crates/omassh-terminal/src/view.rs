@@ -13,6 +13,7 @@ use crate::holder::{Endpoint, Link, Reader, Size, State};
 use crate::pty::Pty;
 use crate::sprites::{self, Sprite};
 use crate::vt::{self, Cell, CursorShape, Frame, Rgb, Select, Theme, Vt};
+use crate::{Direction, FindStatus};
 use gpui::*;
 use std::io::Read;
 use std::ops::Range;
@@ -37,6 +38,9 @@ pub fn bind_keys(cx: &mut App) {
 pub struct Exit(pub Option<u32>);
 impl EventEmitter<Exit> for TerminalView {}
 impl EventEmitter<State> for TerminalView {}
+impl EventEmitter<FindStatus> for TerminalView {}
+pub struct Output;
+impl EventEmitter<Output> for TerminalView {}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CellMetrics {
@@ -65,6 +69,9 @@ pub struct TerminalView {
     pty: Option<Pty>,
     link: Option<Link>,
     pub state: State,
+    pub find_status: FindStatus,
+    needle: String,
+    find_task: Option<Task<()>>,
     focus: FocusHandle,
     theme: Theme,
     font_size: Pixels,
@@ -156,6 +163,12 @@ impl TerminalView {
                 while let Ok(update) = pinged.recv().await {
                     if this
                         .update(cx, |s, cx| {
+                            if std::mem::take(&mut s.vt().output_pending) {
+                                cx.emit(Output);
+                            }
+                            if !s.needle.is_empty() && s.find_task.is_none() {
+                                s.advance_search(None, cx);
+                            }
                             if s.state != update {
                                 s.state = update;
                                 cx.emit(update);
@@ -193,6 +206,9 @@ impl TerminalView {
                 pty,
                 link,
                 state,
+                needle: String::new(),
+                find_task: None,
+                find_status: Default::default(),
                 focus: cx.focus_handle(),
                 theme,
                 font_size: px(font_size as f32),
@@ -222,6 +238,32 @@ impl TerminalView {
     pub fn stop(&mut self) {
         self.link.take();
         self.pty.take();
+    }
+
+    pub fn find(&mut self, needle: &str, step: Option<Direction>, cx: &mut Context<Self>) {
+        self.find_task.take();
+        self.needle = needle.to_owned();
+        self.advance_search(step, cx);
+    }
+
+    fn advance_search(&mut self, step: Option<Direction>, cx: &mut Context<Self>) {
+        let status = self.vt().find(&self.needle, step);
+        if self.find_status != status {
+            self.find_status = status;
+            cx.emit(status);
+        }
+        if status.pending {
+            self.find_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(8))
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    s.find_task.take();
+                    s.advance_search(step, cx);
+                });
+            }));
+        }
+        cx.notify();
     }
 
     pub fn visible_text(&self) -> String {

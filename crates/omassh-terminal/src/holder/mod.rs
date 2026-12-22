@@ -216,6 +216,13 @@ impl Endpoint {
         Ok(())
     }
 
+    /// A reconnect never signals an existing process or unlinks a live socket.
+    pub fn forget_exited(&self, profile: &Path) {
+        if self.status(profile).is_some() {
+            self.forget(profile)
+        }
+    }
+
     pub fn forget(&self, profile: &Path) {
         let dir = self.dir(profile);
         if private(&dir).is_ok() {

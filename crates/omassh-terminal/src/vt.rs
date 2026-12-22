@@ -6,7 +6,9 @@
 //! This version shares a terminal under a lock and deliberately leaves
 //! clipboard, window titles, notifications and shell integration unbound.
 
+mod search;
 use ghostty_sys::*;
+pub use search::{Direction, FindStatus};
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
@@ -190,6 +192,9 @@ pub enum Select {
 
 pub struct Vt {
     term: GhosttyTerminal,
+    search: GhosttySearch,
+    // Only actual PTY writes count as activity. A snapshot is a redraw.
+    pub output_pending: bool,
     shared: Box<Shared>,
     rows_it: GhosttyRenderStateRowIterator,
     cells: GhosttyRenderStateRowCells,
@@ -327,6 +332,8 @@ impl Vt {
 
             let mut vt = Vt {
                 term,
+                output_pending: false,
+                search: std::ptr::null_mut(),
                 shared,
                 rows_it,
                 cells,
@@ -396,6 +403,7 @@ impl Vt {
 
     /// Feeds the program's output to the terminal.
     pub fn write(&mut self, bytes: &[u8]) {
+        self.output_pending |= !bytes.is_empty();
         unsafe { ghostty_terminal_vt_write(self.term, bytes.as_ptr(), bytes.len()) };
     }
 
@@ -453,6 +461,7 @@ impl Vt {
         next.resize(cols, rows, w.into(), h.into());
         next.write(bytes);
         next.take_replies();
+        next.output_pending = self.output_pending;
         *self = next;
     }
 
@@ -640,6 +649,7 @@ impl Vt {
                 },
             });
             ghostty_render_state_clean(state);
+            self.highlight(&mut rows);
             Frame {
                 rows,
                 cursor,
@@ -1030,6 +1040,7 @@ impl Vt {
 impl Drop for Vt {
     fn drop(&mut self) {
         unsafe {
+            ghostty_search_free(self.search);
             ghostty_selection_gesture_event_free(self.press);
             ghostty_selection_gesture_event_free(self.drag);
             ghostty_selection_gesture_event_free(self.release);

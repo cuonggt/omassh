@@ -92,6 +92,9 @@ pub type Line = Vec<(Ink, String)>;
 pub struct Session {
     pub host: usize,
     pub connection: Connection,
+    pub name: String,
+    pub unread: bool,
+    pub last_find: String,
     pub input: String,
     pub lines: Vec<Line>,
     pub path: &'static str,
@@ -101,6 +104,14 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn title(&self) -> &str {
+        if self.name.is_empty() {
+            &self.connection.name
+        } else {
+            &self.name
+        }
+    }
+
     pub fn new(index: usize, connection: Connection) -> Self {
         let mut s = Self::empty(index, connection);
         s.seed(index);
@@ -110,6 +121,9 @@ impl Session {
         Self {
             host: index,
             connection,
+            name: String::new(),
+            unread: false,
+            last_find: String::new(),
             input: String::new(),
             lines: vec![],
             path: match index {

@@ -21,6 +21,8 @@ const WRITE_ERROR: &str = "Cannot save workspace. Check folder permissions befor
 
 #[derive(Serialize, Deserialize)]
 struct SavedSession {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
     host: Id,
     connection: catalog::Connection,
     endpoint: Endpoint,
@@ -64,6 +66,7 @@ impl Saved {
             && self.serial < usize::MAX / 2
             && self.sessions.iter().all(|(id, s)| {
                 (1..=self.serial).contains(id)
+                    && crate::sessions::valid_name(&s.name)
                     && ws.catalog.hosts.contains_key(&s.host)
                     && endpoints.insert(&s.endpoint)
             })
@@ -131,13 +134,14 @@ impl WorkspaceFile {
             .collect();
         for (id, s) in saved.sessions {
             file.handles.insert(id, s.endpoint);
-            ws.sessions
-                .insert(id, mock::Session::empty(s.host, s.connection));
+            let mut session = mock::Session::empty(s.host, s.connection);
+            session.name = s.name;
+            ws.sessions.insert(id, session);
         }
         Ok(file)
     }
 
-    fn save(&mut self, ws: &Workspace) -> io::Result<()> {
+    pub(super) fn save(&mut self, ws: &Workspace) -> io::Result<()> {
         let mut collapsed: Vec<_> = ws.collapsed.iter().copied().collect();
         collapsed.sort_unstable();
         let saved = Saved {
@@ -154,6 +158,7 @@ impl WorkspaceFile {
                     (
                         id,
                         SavedSession {
+                            name: s.name.clone(),
                             host: s.host,
                             connection: s.connection.clone(),
                             endpoint: endpoint.clone(),
@@ -227,7 +232,7 @@ impl Shell {
         };
         cx.subscribe(&view, |_, _, _: &State, cx| cx.notify())
             .detach();
-        self.terminals.insert(id, view);
+        self.bind_session(id, view, cx);
     }
 
     // Save the capability before spawning. A crash between these steps leaves
@@ -237,6 +242,7 @@ impl Shell {
         host: Id,
         connection: catalog::Connection,
         axis: Option<Axis>,
+        replace: Option<Id>,
         launch: impl FnOnce(&Endpoint, &Path) -> bool,
     ) -> Result<Id, &'static str> {
         let file = self
@@ -244,18 +250,42 @@ impl Shell {
             .as_mut()
             .ok_or(self.resume_warning.unwrap_or(WRITE_ERROR))?;
         let previous = (self.ws.tabs.clone(), self.ws.current);
-        let id = self.ws.open_ssh(host, connection, axis);
+        // An explicit reconnect replaces just this pane. Keep its old
+        // record intact until the new capability is saved and launched.
+        let mut old = None;
+        let id = if let Some(id) = replace {
+            let session = self
+                .ws
+                .sessions
+                .get_mut(&id)
+                .ok_or("Session no longer exists.")?;
+            old = Some(std::mem::replace(&mut session.connection, connection));
+            id
+        } else {
+            self.ws.open_ssh(host, connection, axis)
+        };
         let endpoint = Endpoint::create();
-        file.handles.insert(id, endpoint.clone());
+        let retired = file.handles.insert(id, endpoint.clone());
         let error = if file.save(&self.ws).is_err() {
             WRITE_ERROR
         } else if launch(&endpoint, &file.profile) {
+            if let Some(retired) = retired {
+                retired.forget_exited(&file.profile);
+                let session = self.ws.sessions.get_mut(&id).unwrap();
+                session.last_find.clear();
+                session.unread = false;
+            }
             return Ok(id);
         } else {
             "Could not start the SSH session process. Check the app installation."
         };
-        file.handles.remove(&id);
-        self.ws.sessions.remove(&id);
+        if let (Some(connection), Some(retired)) = (old, retired) {
+            file.handles.insert(id, retired);
+            self.ws.sessions.get_mut(&id).unwrap().connection = connection;
+        } else {
+            file.handles.remove(&id);
+            self.ws.sessions.remove(&id);
+        }
         (self.ws.tabs, self.ws.current) = previous;
         self.checkpoint();
         Err(error)
@@ -281,7 +311,7 @@ impl Shell {
                 s.ending.remove(&id);
                 if let Ok((endpoint, profile)) = result {
                     s.resume_warning = None;
-                    if s.overlay == Some(crate::Overlay::Disconnect(id)) {
+                    if matches!(s.overlay,Some(crate::Overlay::Disconnect(i)|crate::Overlay::Find(i)|crate::Overlay::Rename(i)|crate::Overlay::Recover(i)) if i==id){
                         s.overlay = None;
                     }
                     s.resume.as_mut().unwrap().handles.remove(&id);
@@ -304,6 +334,7 @@ impl Shell {
             view.update(cx, |v, _| v.stop());
         }
         self.ws.end(id);
+        self.mark_read();
         self.screens.remove(&id);
     }
 }
@@ -341,6 +372,8 @@ mod tests {
         ws.zoom();
         ws.collapsed.insert(mock::EUROPE);
         ws.sessions.get_mut(&left).unwrap().input = "never serialize command input".into();
+        ws.sessions.get_mut(&left).unwrap().name = "Queue replay".into();
+        ws.sessions.get_mut(&left).unwrap().last_find = "sensitive search".into();
         ws.catalog.hosts.get_mut(&1).unwrap().profile.key = "secret-file-path".into();
         file.save(&ws).unwrap();
         let path = tmp.path().join("workspace.json");
@@ -351,6 +384,7 @@ mod tests {
         }
         let contents = fs::read_to_string(&path).unwrap();
         assert!(!contents.contains("serialize command"));
+        assert!(!contents.contains("sensitive search"));
         assert!(!contents.contains("secret-file-path"));
         let handles = file.handles.clone();
         drop(file);
@@ -370,6 +404,8 @@ mod tests {
         assert_eq!(restored.location(detached), None);
         assert_eq!(restored.collapsed, ws.collapsed);
         assert_eq!(restored.sessions[&left].connection.name, "worker-02");
+        assert_eq!(restored.sessions[&left].title(), "Queue replay");
+        assert_eq!(restored.sessions[&hidden].title(), "web-01");
         assert!(restored.sessions[&left].input.is_empty());
         restored.focus(detached);
         assert_eq!(restored.active(), Some(detached));
@@ -429,18 +465,75 @@ mod tests {
             let mut file = WorkspaceFile::open(tmp.path(), &mut s.ws).unwrap();
             let id = add(&mut s.ws, &mut file, 0, None);
             s.resume = Some(file);
-            let launch = s.register(1, s.ws.catalog.connect(1), Some(Axis::Right), |_, _| false);
+            let launch = s.register(
+                1,
+                s.ws.catalog.connect(1),
+                Some(Axis::Right),
+                None,
+                |_, _| false,
+            );
             assert!(launch.is_err());
             assert_eq!(s.ws.tabs[0].layout.ids(), [id]);
             assert_eq!(s.ws.active(), Some(id));
             assert_eq!(s.ws.sessions.len(), 1);
             s.resume.as_mut().unwrap().profile = tmp.path().join("missing");
-            let save = s.register(1, s.ws.catalog.connect(1), None, |_, _| {
+            let save = s.register(1, s.ws.catalog.connect(1), None, None, |_, _| {
                 panic!("untracked session")
             });
             assert_eq!(save, Err(WRITE_ERROR));
             assert_eq!(s.ws.active(), Some(id));
             assert_eq!(s.resume.as_ref().unwrap().handles.len(), 1);
         });
+    }
+    #[gpui::test]
+    fn reconnect_keeps_the_layout_and_label_and_rolls_back_failed_launches(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update(cx, |s, _| {
+            s.ws = workspace();
+            let mut file = WorkspaceFile::open(tmp.path(), &mut s.ws).unwrap();
+            let left = add(&mut s.ws, &mut file, 0, None);
+            let id = add(&mut s.ws, &mut file, 1, Some(Axis::Right));
+            s.ws.sessions.get_mut(&id).unwrap().name = "Jobs".into();
+            s.ws.tabs[0].layout.resize(id, 0.4);
+            s.ws.zoom();
+            let previous = file.handles[&id].clone();
+            let pane = serde_json::to_string(&s.ws.tabs).unwrap();
+            file.save(&s.ws).unwrap();
+            s.resume = Some(file);
+            s.ws.catalog.hosts.get_mut(&1).unwrap().name = "replacement".into();
+            assert!(
+                s.register(1, s.ws.catalog.connect(1), None, Some(id), |_, _| false)
+                    .is_err()
+            );
+            assert_eq!(s.ws.sessions[&id].connection.name, "worker-02");
+            assert!(s.resume.as_ref().unwrap().handles[&id] == previous);
+            assert_eq!(
+                s.register(1, s.ws.catalog.connect(1), None, Some(id), |_, _| true),
+                Ok(id)
+            );
+            assert_eq!(s.ws.sessions[&id].connection.name, "replacement");
+            assert_eq!(s.ws.sessions[&id].title(), "Jobs");
+            assert!(s.resume.as_ref().unwrap().handles[&id] != previous);
+            assert_eq!(s.ws.tabs[0].layout.ids(), [left, id]);
+            assert_eq!(serde_json::to_string(&s.ws.tabs).unwrap(), pane);
+        });
+    }
+
+    #[test]
+    fn a_workspace_from_before_renaming_uses_the_original_connection_label() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ws = workspace();
+        let mut file = WorkspaceFile::open(tmp.path(), &mut ws).unwrap();
+        let id = add(&mut ws, &mut file, 0, None);
+        file.save(&ws).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&file.last).unwrap();
+        assert!(json["sessions"]["1"].get("name").is_none());
+        drop(file);
+        let mut restored = workspace();
+        WorkspaceFile::open(tmp.path(), &mut restored).unwrap();
+        assert_eq!(restored.sessions[&id].title(), "web-01");
     }
 }
