@@ -883,6 +883,17 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
     view.update(cx, |t, cx| t.input(b"echo detached-$token\r", cx));
     wait(cx, "detached-omassh");
     shell.read_with(cx, |s, _| assert!(s.ws.sessions[&4].unread));
+    keys(cx, "cmd-shift-a", "ctrl-shift-a");
+    cx.simulate_keystrokes("l o o p b a c k space");
+    shell.read_with(cx, |s, _| {
+        assert!(s.activity.peeking(4));
+        assert!(s.ws.sessions[&4].unread);
+        assert!(s.ws.location(4).is_none());
+    });
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| assert_eq!(s.ws.active(), Some(4)));
+    keys(cx, "cmd-shift-a", "ctrl-shift-a");
+    shell.read_with(cx, |s, _| assert!(s.ws.location(4).is_none()));
     click(cx, "Switch to loopback session 4");
     shell.read_with(cx, |s, _| assert!(!s.ws.sessions[&4].unread));
     keys(cx, "cmd-b", "ctrl-shift-b");

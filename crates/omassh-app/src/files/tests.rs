@@ -416,6 +416,19 @@ fn files_keyboard_navigation_queues_and_restores_focus(cx: &mut gpui::TestAppCon
         cx,
         Event::Finished(1, Outcome::Confirm(file_info()), Progress::default()),
     );
+    let activity = if cfg!(target_os = "macos") {
+        "cmd-shift-a"
+    } else {
+        "ctrl-shift-a"
+    };
+    cx.simulate_keystrokes(activity);
+    cx.simulate_keystrokes("tab");
+    shell.read_with(cx, |s, _| assert_eq!(s.overlay, Some(Overlay::Activity)));
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Files));
+        assert_eq!(s.files.as_ref().unwrap().queue.review().unwrap().id, 1);
+    });
     cx.simulate_keystrokes("enter c");
     assert!(rx.try_recv().is_err());
     cx.simulate_keystrokes("escape q r");
@@ -439,6 +452,15 @@ fn files_keyboard_navigation_queues_and_restores_focus(cx: &mut gpui::TestAppCon
         assert_eq!(s.ws.sessions[&1].input, "ls");
         assert_eq!(s.files.as_ref().unwrap().queue.pending(), 1);
     });
+    cx.simulate_keystrokes(activity);
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        let b = s.files.as_ref().unwrap();
+        assert!(b.in_queue);
+        assert_eq!(b.queue.selected().unwrap().id, 2);
+    });
+    cx.simulate_keystrokes(activity);
+    shell.read_with(cx, |s, _| assert!(s.overlay.is_none()));
     event(cx, Event::Finished(2, Outcome::Done, Progress::default()));
     assert!(rx.try_recv().is_err());
     let bounds = cx.debug_bounds("Return to Files").unwrap();

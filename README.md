@@ -13,7 +13,9 @@
 > Cmd+Shift+J or Ctrl+Shift+J. [Browse files and queue SFTP transfers](docs/desktop.md#files-and-transfers)
 > with Cmd+Shift+U or Ctrl+Shift+U. Open [Snippets](docs/desktop.md#snippets)
 > with Cmd+Shift+X or Ctrl+Shift+X to paste into a terminal or review a
-> script for multiple hosts. The Go client is documented below.
+> script for multiple hosts. Use [Activity](docs/desktop.md#activity)
+> (Cmd+Shift+A or Ctrl+Shift+A) to check failures, peek at output and
+> return to the same pane. The Go client is documented below.
 
 A keyboard-driven SSH client for the terminal — Termius's data model, lazygit's
 interaction model, running on top of real OpenSSH.

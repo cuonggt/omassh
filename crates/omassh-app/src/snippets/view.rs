@@ -532,7 +532,9 @@ impl Shell {
             Page::Results => {
                 let batch = p.results.as_ref().unwrap();
                 let done = batch.rows.iter().filter(|r| !r.state.active()).count();
-                head = head.child(key(format!("{done} / {} finished", batch.rows.len()), c));
+                head = head
+                    .child(key(format!("{done} / {} finished", batch.rows.len()), c))
+                    .children(self.activity_return(cx));
                 foot = foot
                     .child(self.snippet_button("Copy output", A::CopyOutput, primary("C"), cx))
                     .child(spacer());

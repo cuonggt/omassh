@@ -163,6 +163,7 @@ pub fn key(text: impl Into<SharedString>, c: Colors) -> Div {
 pub enum Icon {
     Refresh,
     History,
+    Activity,
     Search,
     Palette,
     Panel,
@@ -210,6 +211,7 @@ pub fn icon(kind: Icon) -> Svg {
         Palette => "M9 9V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V9",
         Panel => "M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1M9 4v16",
         Server => "M4 4h16v6H4zM4 14h16v6H4zM7 7h1M7 17h1",
+        Activity => "M2 12h5l3-9 4 18 3-9h5",
         Script => "M5 3h14v18H5zM8 8l3 3-3 3M12 15h4",
         Document => "M6 3h8l5 5v13H6zM14 3v6h5M9 13h7M9 17h5",
         Upload => "M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5",

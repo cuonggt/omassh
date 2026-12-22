@@ -500,6 +500,21 @@ mod tests {
                 assert!(s.history.is_empty() && s.ws.sessions.is_empty());
             })
         });
+        let activity = if cfg!(target_os = "macos") {
+            "cmd-shift-a"
+        } else {
+            "ctrl-shift-a"
+        };
+        cx.simulate_keystrokes(activity);
+        cx.simulate_keystrokes("tab enter");
+        shell.read_with(cx, |s, _| {
+            assert_eq!(s.overlay, Some(crate::Overlay::Tunnels));
+            let id = s.tunnel_ids()[s.choice];
+            assert_eq!(s.tunnel_state(id), TunnelState::Failed(Failure::Port));
+            assert!(!s.tunnels.changing);
+        });
+        cx.simulate_keystrokes(activity);
+        shell.read_with(cx, |s, _| assert!(s.overlay.is_none()));
     }
 
     #[test]

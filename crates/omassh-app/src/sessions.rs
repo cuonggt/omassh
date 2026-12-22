@@ -11,7 +11,9 @@ pub fn valid_name(name: &str) -> bool {
 impl Shell {
     pub fn bind_session(&mut self, id: Id, view: Entity<TerminalView>, cx: &mut Context<Self>) {
         cx.subscribe(&view, move |s, _, _: &Output, cx| {
-            if s.record_output(id) {
+            if s.record_output(id)
+                || (s.overlay == Some(Overlay::Activity) && s.activity.peeking(id))
+            {
                 cx.notify()
             }
         })

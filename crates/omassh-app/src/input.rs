@@ -62,6 +62,12 @@ impl Shell {
         }
     }
     fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Activity) {
+            self.activity.reset_selection();
+            self.picker.scroll_to_item(0);
+            cx.notify();
+            return;
+        }
         if self.overlay == Some(Overlay::Snippets) {
             self.snippets.error = None;
             self.snippet_action(snippets::Action::Select(0), cx);
@@ -112,6 +118,32 @@ impl Shell {
                 cx.stop_propagation();
                 window.prevent_default();
             }
+            return;
+        }
+        if key == "a"
+            && shortcut
+            && m.shift
+            && self.marked.is_none()
+            && (matches!(self.overlay, None | Some(Activity | Commands | Files))
+                || self.activity.returning(self.overlay, self.ws.active()))
+        {
+            if !e.is_held {
+                self.dispatch(ActivityAction(activity::Action::Toggle), cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if self.overlay == Some(Activity) {
+            if m.secondary(cx) && key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.replace_text_in_range(None, &text, window, cx);
+                }
+            } else if !self.activity_key(e, cx) {
+                return;
+            }
+            cx.stop_propagation();
+            window.prevent_default();
             return;
         }
         if let Some(FileReview(id)) = self.overlay {

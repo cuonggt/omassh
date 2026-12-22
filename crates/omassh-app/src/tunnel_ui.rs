@@ -93,6 +93,7 @@ impl Shell {
                     .child(format!("{running} running")),
             )
             .child(spacer())
+            .children(self.activity_return(cx))
             .child(self.tool(
                 "refresh-tunnels",
                 "Refresh tunnels",

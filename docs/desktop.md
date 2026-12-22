@@ -332,6 +332,39 @@ visible. A second Escape hides the panel while cancellation finishes.
 Quitting also cancels the batch. Remote processes may continue after SSH
 disconnects. Check the host before repeating a command with side effects.
 
+## Activity
+
+Open **Activity** in the status bar or command palette, or use **Cmd+Shift+A**
+on macOS or **Ctrl+Shift+A** on Linux and Windows. The number next to the
+pulse icon counts items that need attention, including pending overwrites,
+failed runs, tunnel problems and lost sessions. New terminal text alone
+does not count as a problem.
+
+- Use **Tab** or **Shift+Tab** to switch between All, Needs attention,
+  Tunnels, Transfers, Runs and Sessions. Type to filter by name, destination
+  or status. Up and Down select an item. Selection stays with that item
+  when progress or exit status changes its position.
+- Click a row to peek. For a session or snippet result, **Space** shows or
+  hides recent output. Page Up, Page Down, Left and Right scroll the details.
+  Peeking keeps detached sessions detached and preserves their unread markers.
+  **Escape** closes Activity and restores the workspace or Files.
+- **Enter** opens the selected tunnel, file queue, per-host result or session.
+  Opening an item never approves an overwrite, retries a transfer, starts a
+  tunnel or reruns a script. If an overwrite is pending, Files presents that
+  decision first. Use the normal controls there to approve or cancel.
+- Use **Return** or the Activity shortcut again after a jump to go back to
+  your original pane or Files. A tab opened for a previously detached session
+  detaches again on return. The shell keeps running. Switching tabs or
+  changing the pane layout yourself ends this temporary navigation.
+
+Activity shows current state. The transfer queue belongs to the current
+Files connection, and Runs shows the latest snippet batch. Sessions lists
+detached sessions, background sessions with unread output and sessions
+that are attaching, ended or unavailable. A peek shows up to 24 lines from
+the terminal screen or the last 8 KiB of retained run output. The filter
+searches labels and routes only. Activity saves no extra transcript or
+history and never interprets terminal text as a password request.
+
 ## Find in terminal
 
 Press **Cmd+F** on macOS or **Ctrl+Shift+F** on Linux and Windows in an
@@ -470,6 +503,7 @@ shows the focused pane until there is room again.
 | SSH tunnels | Cmd+Shift+J | Ctrl+Shift+J |
 | Files and transfers | Cmd+Shift+U | Ctrl+Shift+U |
 | Snippets | Cmd+Shift+X | Ctrl+Shift+X |
+| Activity or return from a jump | Cmd+Shift+A | Ctrl+Shift+A |
 | Browse files during new connection review | Cmd+U | Ctrl+U |
 | New tunnel during new connection review | Cmd+J | Ctrl+J |
 | New, edit or refresh in the tunnel list | Cmd+N, E or R | Ctrl+N, E or R |
@@ -622,7 +656,9 @@ uses the real OpenSSH client and an in-memory filesystem on the private
 Go server. It checks both directions, nested folders, merges, cancellation,
 replacement, reconnection and shutdown. The snippet suite exercises real
 SSH execution, mixed exit codes, stderr, output limits and cancellation
-with queued hosts. The interactive test also checks paste without submission.
+with queued hosts. The interactive test also checks paste without submission
+and an Activity round trip to a detached terminal. GPUI tests cover selection
+as runs finish, pending overwrites, stale clicks and zoomed pane focus.
 
 ```sh
 cargo test --locked -p omassh-core the_go_writer -- --ignored
@@ -699,4 +735,6 @@ handles recursive copies, progress, cancellation and publication.
 The snippet library, script editor, host selection and review live in
 `omassh-app/src/snippets`. Its `run.rs` owns the queue and output limits.
 Files and Snippets share the OpenSSH process setup and direct password
-check in `background.rs`.
+check in `background.rs`. The Activity panel in `omassh-app/src/activity`
+reads these managers and the existing tunnel and session state. It keeps
+only the current selection and return destination for navigation.

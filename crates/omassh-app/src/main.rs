@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 use omassh_core::catalog;
+mod activity;
 mod background;
 mod connect;
 mod diagnostics;
@@ -35,6 +36,7 @@ actions!(omassh, [Quit]);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Overlay {
+    Activity,
     Hosts,
     New,
     Tunnels,
@@ -61,6 +63,7 @@ enum Overlay {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
+    ActivityAction(activity::Action),
     Show(Overlay),
     RefreshSsh,
     Probe,
@@ -129,6 +132,7 @@ struct Shell {
     tunnels: tunnels::Runtime,
     files: Option<files::Browser>,
     snippets: snippets::Panel,
+    activity: activity::Panel,
     checking: Option<Task<()>>,
     reachability: Option<probe::Status>,
     handing_off: bool,
@@ -194,6 +198,7 @@ impl Shell {
             tunnels: Default::default(),
             files: None,
             snippets: Default::default(),
+            activity: Default::default(),
             checking: None,
             reachability: None,
             handing_off: false,
@@ -301,6 +306,12 @@ impl Shell {
         if self.keygen.is_some() {
             return self.keygen_action(cmd, cx);
         }
+        if let ActivityAction(action) = cmd {
+            return self.activity_action(action, cx);
+        }
+        if self.overlay == Some(Overlay::Activity) && cmd == Dismiss {
+            return self.activity_action(activity::Action::Close, cx);
+        }
         if let Snip(action) = cmd {
             return self.snippet_action(action, cx);
         }
@@ -318,6 +329,7 @@ impl Shell {
                 && let Some(index) = self.tunnel_ids().iter().position(|key| *key == id)
             {
                 self.choice = index;
+                self.picker.scroll_to_item(index);
                 self.connect_error = None;
                 cx.notify();
             }
@@ -390,6 +402,7 @@ impl Shell {
         }
         self.connect_error = None;
         let previous = self.overlay;
+        self.activity.forget_jump();
         self.editor = None;
         self.field_layouts.clear();
         let settings = self.overlay == Some(Overlay::Settings);
@@ -399,9 +412,11 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            Snip(_) | IncludeSnippets | File(_) | SelectTunnel(_) | TunnelStart(_)
-            | TunnelStop(_) | RefreshTunnels | CopyPublicKey | External | Probe | SavedLogin
-            | ChooseDatabase | ApplyImport | Step(_) | SaveName(_) => unreachable!(),
+            ActivityAction(_) | Snip(_) | IncludeSnippets | File(_) | SelectTunnel(_)
+            | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey | External
+            | Probe | SavedLogin | ChooseDatabase | ApplyImport | Step(_) | SaveName(_) => {
+                unreachable!()
+            }
             EraseHistory => self.erase_history(previous),
             ConfirmConnect => {
                 if let Some((host, axis, replace)) = self.review_target(previous)
@@ -416,6 +431,10 @@ impl Shell {
                 self.check_ssh(cx);
             }
             Show(o) => {
+                if o == Overlay::Activity {
+                    self.activity.open(previous);
+                    self.picker = ScrollHandle::new();
+                }
                 if o == Overlay::Snippets {
                     self.snippets.open();
                 }
@@ -678,6 +697,12 @@ impl Shell {
                 key("⇧ ⌘ I", "Ctrl Shift I"),
                 I::Term,
                 Show(Diagnostics),
+            );
+            add(
+                "Activity",
+                key("⇧ ⌘ A", "Ctrl Shift A"),
+                I::Activity,
+                Show(Activity),
             );
             if !self.demo() {
                 add(

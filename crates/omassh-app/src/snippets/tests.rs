@@ -338,3 +338,56 @@ fn desktop_shortcut_opens_a_scrollable_preview_and_selects_filtered_hosts(
         assert_eq!(s.snippets.selected, BTreeSet::from([1, 2]))
     });
 }
+
+#[gpui::test]
+fn activity_tracks_the_same_host_as_runs_finish_and_never_restarts_them(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            let rows = ["api", "worker"]
+                .into_iter()
+                .map(|name| ResultRow {
+                    name: name.into(),
+                    route: format!("tester@{name}"),
+                    state: State::Running,
+                    output: b"secret-output".to_vec(),
+                    truncated: false,
+                    duration: Duration::ZERO,
+                })
+                .collect();
+            s.snippets.results = Some(Results {
+                name: "Health".into(),
+                rows,
+                cancelling: false,
+            });
+            s.dispatch(Cmd::Show(Overlay::Activity), cx);
+        })
+    });
+    cx.simulate_keystrokes("down space");
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.snippets
+                .event(Event::Ended(1, State::Exit(7), Duration::from_secs(1)));
+            cx.notify();
+        })
+    });
+    assert!(cx.debug_bounds("Peek Run · Health worker").is_some());
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Snippets));
+        assert_eq!(s.snippets.page, Page::Results);
+        assert_eq!(s.choice, 1);
+        assert!(!s.snippets.busy());
+    });
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-shift-a"
+    } else {
+        "ctrl-shift-a"
+    });
+    shell.read_with(cx, |s, _| assert_eq!(s.overlay, None));
+    cx.update(|_, cx| shell.update(cx, |s, cx| s.dispatch(Cmd::Show(Overlay::Activity), cx)));
+    cx.simulate_input("secret-output");
+    assert!(cx.debug_bounds("Open results").is_none());
+}

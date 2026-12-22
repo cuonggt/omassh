@@ -1110,7 +1110,7 @@ impl Shell {
         )
     }
 
-    fn modal(&self, overlay: Overlay, cx: &mut Context<Self>) -> Div {
+    fn modal(&mut self, overlay: Overlay, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
         let mut base = div()
             .absolute()
@@ -1133,6 +1133,12 @@ impl Shell {
             .border_color(rgb(c.line))
             .bg(rgb(c.raised))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if overlay == Overlay::Activity {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.activity_panel(cx)));
+        }
         if overlay == Overlay::Snippets {
             return base
                 .pt_0()
@@ -1362,6 +1368,17 @@ impl Render for Shell {
             .text_color(rgb(c.text))
             .text_size(px(13.))
             .track_focus(&self.focus)
+            // A held Enter that opened a source must not reach the new
+            // destination, especially a live terminal with a pending command.
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
+                if !e.is_held {
+                    s.activity.guard_enter = false;
+                }
+                if s.activity.guard_enter && e.keystroke.key == "enter" {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if !e.dragging() {
@@ -1540,6 +1557,7 @@ impl Render for Shell {
         }
         footer = footer
             .child(spacer())
+            .child(self.activity_indicator(w, cx))
             .child(
                 self.button(
                     "ssh-status",

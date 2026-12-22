@@ -152,6 +152,51 @@ impl Panel {
         handle.set_offset(pos);
         true
     }
+    pub fn activity(&self, feed: &mut crate::activity::Feed) {
+        use crate::activity::{Detail, Level::*, Source};
+        let Some(results) = &self.results else { return };
+        for (index, row) in results.rows.iter().enumerate() {
+            let (priority, label) = match &row.state {
+                State::Queued | State::Running if results.cancelling => (Active, "Cancelling"),
+                State::Queued => (Active, "Queued"),
+                State::Running => (Active, "Running"),
+                State::Exit(0) => (Finished, "Done"),
+                State::Exit(_) | State::Failed(_) => (Problem, "Failed"),
+                State::Cancelled => (Quiet, "Cancelled"),
+            };
+            feed.add(Source::Run(index), priority, label, || {
+                let mut message = match &row.state {
+                    State::Failed(reason) => reason.clone(),
+                    State::Exit(0) => format!("Completed in {:.2}s", row.duration.as_secs_f32()),
+                    State::Exit(code) => format!(
+                        "Exited with status {code} after {:.2}s. Check the output before retrying.",
+                        row.duration.as_secs_f32()
+                    ),
+                    State::Cancelled => {
+                        "Stopped locally. The remote command may still be running.".into()
+                    }
+                    State::Queued => "Waiting for an available connection.".into(),
+                    State::Running => "Running in a separate SSH connection.".into(),
+                };
+                if row.truncated {
+                    message.push_str(" Output truncated.")
+                }
+                Detail {
+                    title: row.name.clone(),
+                    subtitle: format!("Run · {}", results.name),
+                    route: row.route.clone(),
+                    message,
+                    progress: None,
+                }
+            });
+        }
+    }
+
+    pub fn peek_output(&self, index: usize) -> Option<String> {
+        let row = self.results.as_ref()?.rows.get(index)?;
+        let start = row.output.len().saturating_sub(8192);
+        Some(run::display(&row.output[start..]))
+    }
     fn event(&mut self, event: Event) {
         let Some(batch) = self.results.as_mut() else {
             return;
@@ -205,6 +250,9 @@ impl Shell {
         items.into_iter().map(|(_, _, id)| id).collect()
     }
     fn snippet_page(&mut self, page: Page) {
+        if page != Page::Results {
+            self.activity.forget_jump();
+        }
         self.snippets.page = page;
         self.snippets.error = None;
         self.snippets.detail = ScrollHandle::new();

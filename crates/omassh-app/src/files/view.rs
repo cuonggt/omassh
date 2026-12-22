@@ -6,7 +6,7 @@ use super::{
 use crate::{Cmd, Cmd::File, theme::*, ui::Tip};
 use gpui::{prelude::*, *};
 
-fn bytes(value: u64) -> String {
+pub(super) fn bytes(value: u64) -> String {
     if value < 1024 {
         return format!("{value} B");
     }

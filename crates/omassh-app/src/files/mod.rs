@@ -113,6 +113,94 @@ impl Browser {
         self.requests.close();
         self.closed.clone()
     }
+    pub fn focus_activity_job(&mut self, id: usize) {
+        // An overwrite takes priority over queue navigation, including
+        // navigation from Activity. Only the Files dialog may approve it.
+        if self.queue.review().is_none()
+            && let Some(index) = self.queue.jobs.iter().position(|j| j.id == id)
+        {
+            self.in_queue = true;
+            self.queue.selected = index;
+            self.queue_scroll.scroll_to_item(index);
+        }
+    }
+
+    pub fn activity(&self, feed: &mut crate::activity::Feed) {
+        use crate::activity::{
+            Detail,
+            Level::{Active, Decision, Problem, Quiet},
+            Source,
+        };
+        use queue::State::*;
+        use transfer::Outcome::*;
+        use view::bytes;
+        if let Status::Offline(message) = &self.status {
+            feed.add(Source::Files, Problem, "Offline", || Detail {
+                title: self.name.clone(),
+                subtitle: "SFTP connection".into(),
+                route: self.route.clone(),
+                message: message.clone(),
+                progress: None,
+            });
+        }
+        for job in self.queue.jobs.iter().rev() {
+            let (level, status) = match &job.state {
+                Queued => (Active, "Queued"),
+                Running if job.cancel.requested() => (Active, "Cancelling"),
+                Running => (Active, "Copying"),
+                Finished(Confirm(_)) => (Decision, "Review"),
+                Finished(Failed(_)) => (Problem, "Failed"),
+                Finished(Done) => (crate::activity::Level::Finished, "Done"),
+                Finished(Cancelled) => (Quiet, "Cancelled"),
+            };
+            feed.add(Source::Transfer(job.id), level, status, || {
+                let p = &job.progress;
+                let spec = &job.spec;
+                let progress = (job.state == Running && p.size > 0)
+                    .then(|| (p.current as f32 / p.size as f32).min(1.));
+                let mut message = match &job.state {
+                    Finished(Confirm(_)) => {
+                        "The destination already exists. Review the overwrite in Files.".into()
+                    }
+                    Finished(Failed(e)) => e.clone(),
+                    Queued => "Waiting for earlier transfers.".into(),
+                    Running if p.size > 0 => {
+                        format!("{} of {} · {}", bytes(p.current), bytes(p.size), p.path)
+                    }
+                    _ => format!(
+                        "{} files · {} · {} skipped",
+                        p.files,
+                        bytes(p.bytes),
+                        p.skipped
+                    ),
+                };
+                if self
+                    .queue
+                    .review()
+                    .is_some_and(|pending| pending.id != job.id)
+                {
+                    message.push_str(" Review the pending overwrite in Files first.");
+                }
+                let from = spec
+                    .from
+                    .join(&spec.source_dir, &spec.name)
+                    .unwrap_or_default();
+                let to = spec
+                    .from
+                    .other()
+                    .join(&spec.destination_dir, &spec.name)
+                    .unwrap_or_default();
+                Detail {
+                    title: spec.name.clone(),
+                    subtitle: format!("{} · {}", spec.from.action(), self.name),
+                    route: format!("{from}\n→ {to}"),
+                    message,
+                    progress,
+                }
+            });
+        }
+    }
+
     fn pane(&self, side: Side) -> &Pane {
         match side {
             Side::Local => &self.local,
