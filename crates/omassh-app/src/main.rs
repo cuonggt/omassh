@@ -14,7 +14,9 @@ mod keys;
 mod library;
 mod mock;
 mod openssh;
+mod preferences;
 mod probe;
+use preferences::Shortcut;
 mod resume;
 mod sessions;
 mod snippets;
@@ -65,6 +67,7 @@ enum Overlay {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
+    Pref(preferences::Action),
     Space(spaces::Action),
     ActivityAction(activity::Action),
     Show(Overlay),
@@ -150,6 +153,7 @@ struct Shell {
     test_config: Option<PathBuf>,
     connect_error: Option<&'static str>,
     prefs: Settings,
+    preferences: preferences::Preferences,
     ssh: Option<openssh::Report>,
     ssh_task: Option<Task<()>>,
     path: Option<PathBuf>,
@@ -179,17 +183,13 @@ impl Shell {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let mut path = if cfg!(test) { None } else { Settings::path() };
-        let mut warning = None;
-        let prefs = match path.as_deref().map(Settings::load) {
-            Some(Ok(s)) => s,
-            None if cfg!(test) => Settings::default(),
-            _ => {
-                path = None;
-                warning = Some("Check settings.json. Changes are temporary.".into());
-                Settings::default()
-            }
+        let path = if cfg!(test) { None } else { Settings::path() };
+        let warning = if !cfg!(test) && path.is_none() {
+            Some("No settings directory. Changes are temporary.".into())
+        } else {
+            None
         };
+        let prefs = Settings::default();
         let (database, ws) = library::Database::startup();
         let mut shell = Self {
             ws,
@@ -215,6 +215,7 @@ impl Shell {
             ssh: None,
             ssh_task: None,
             prefs,
+            preferences: Default::default(),
             path,
             warning,
             focus,
@@ -237,6 +238,7 @@ impl Shell {
             drag: None,
             marked: None,
         };
+        shell.load_preferences(cx);
         shell.restore_workspace(cx);
         shell.load_history();
         shell.watch_tunnels(cx);
@@ -294,15 +296,6 @@ impl Shell {
         }
     }
 
-    fn save(&mut self) {
-        if let Some(path) = &self.path {
-            self.warning = self
-                .prefs
-                .save(path)
-                .err()
-                .map(|_| "Could not save settings. Check folder permissions.".into());
-        }
-    }
     fn dispatch(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
         use Cmd::*;
         if self.saving {
@@ -310,6 +303,13 @@ impl Shell {
         }
         if self.keygen.is_some() {
             return self.keygen_action(cmd, cx);
+        }
+        if let Pref(action) = cmd {
+            return self.preferences_action(action, cx);
+        }
+        if self.overlay == Some(Overlay::Settings) && !matches!(cmd, Size(_) | Addresses | Sidebar)
+        {
+            self.close_preferences(cx);
         }
         if let Space(action) = cmd {
             return self.space_action(action, cx);
@@ -420,7 +420,7 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            Space(_) | ActivityAction(_) | Snip(_) | IncludeSnippets | File(_)
+            Pref(_) | Space(_) | ActivityAction(_) | Snip(_) | IncludeSnippets | File(_)
             | SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey
             | External | Probe | SavedLogin | ChooseDatabase | ApplyImport | Step(_)
             | SaveName(_) => {
@@ -462,6 +462,7 @@ impl Shell {
                     self.preview_import(library::legacy_path(), cx);
                 }
                 match o {
+                    Overlay::Settings => self.reset_preferences_page(preferences::Page::Look),
                     Overlay::Spaces(page) => self.prepare_spaces(page),
                     Overlay::Find(id) if self.terminals.contains_key(&id) => {
                         self.ws.focus(id);
@@ -561,7 +562,11 @@ impl Shell {
             NextPane(back) => self.ws.cycle_pane(back),
             NextTab(back) => self.ws.cycle_tab(back),
             Sidebar => self.prefs.sidebar = !self.prefs.sidebar,
-            Theme => self.prefs.light = !self.prefs.light,
+            Theme => {
+                self.prefs.light = !self.prefs.palette.map_or(self.prefs.light, |p| p.light());
+                self.prefs.theme = None;
+                self.prefs.palette = None;
+            }
             Addresses => self.prefs.show_addresses = !self.prefs.show_addresses,
             Size(n) => self.prefs.font = self.prefs.font.saturating_add_signed(n).clamp(11, 22),
             Reset => self.prefs = Settings::default(),
@@ -575,12 +580,13 @@ impl Shell {
             self.overlay = Some(Overlay::Settings);
         }
         if before != self.prefs {
-            if before.light != self.prefs.light || before.font != self.prefs.font {
-                for view in self.terminals.values() {
-                    view.update(cx, |term, cx| {
-                        term.configure(self.prefs.terminal_theme(), self.prefs.font, cx)
-                    });
-                }
+            if matches!(cmd, Theme | Reset) {
+                self.refresh_selection();
+            }
+            if before.terminal_theme() != self.prefs.terminal_theme()
+                || before.font != self.prefs.font
+            {
+                self.configure_terminals(cx);
             }
             self.save()
         }
@@ -650,41 +656,39 @@ impl Shell {
         } else if self.overlay == Some(Sessions) {
             self.session_choices(cx, &mut list);
         } else if self.overlay == Some(Commands) {
-            let mac = cfg!(target_os = "macos");
-            let key = |a: &'static str, b: &'static str| if mac { a } else { b };
             add(
                 "Find host or session",
-                key("⌘ K", "Ctrl Shift K"),
+                self.hint(Shortcut::Hosts),
                 I::Search,
                 Show(Hosts),
             );
             if !self.ws.sessions.is_empty() {
                 add(
                     "Switch session",
-                    key("⇧ ⌘ S", "Ctrl Shift S"),
+                    self.hint(Shortcut::Sessions),
                     I::Term,
                     Show(Sessions),
                 );
             }
-            add(
-                "New session",
-                key("⌘ T", "Ctrl Shift T"),
-                I::Plus,
-                Show(New),
-            );
+            add("New session", self.hint(Shortcut::New), I::Plus, Show(New));
             add(
                 "Connect with OpenSSH",
-                key("⇧ ⌘ O", "Ctrl Shift O"),
+                self.hint(Shortcut::Ssh),
                 I::Term,
                 Show(SshHosts),
             );
             add(
                 "Switch space",
-                key("⇧ ⌘ Space", "Ctrl Shift Space"),
+                self.hint(Shortcut::Spaces),
                 I::Layers,
                 spaces::Page::Browse.show(),
             );
-            add("New space", "", I::Plus, spaces::Page::New(None).show());
+            add(
+                "New space",
+                self.hint(Shortcut::SpaceNew),
+                I::Plus,
+                spaces::Page::New(None).show(),
+            );
             add(
                 "Rename current space",
                 "",
@@ -694,7 +698,7 @@ impl Shell {
             if let Some(id) = self.ws.active() {
                 add(
                     "Move tab to space",
-                    "",
+                    self.hint(Shortcut::SpaceMove),
                     I::Layers,
                     spaces::Page::Move(id).show(),
                 );
@@ -702,64 +706,64 @@ impl Shell {
             if self.ws.spaces.items.len() > 1 {
                 add(
                     "Previous space",
-                    key("⇧ ⌘ [", "Ctrl Shift ["),
+                    self.hint(Shortcut::SpacePrev),
                     I::Left,
                     Space(spaces::Action::Cycle(true)),
                 );
                 add(
                     "Next space",
-                    key("⇧ ⌘ ]", "Ctrl Shift ]"),
+                    self.hint(Shortcut::SpaceNext),
                     I::Right,
                     Space(spaces::Action::Cycle(false)),
                 );
             }
             add(
                 "Toggle sidebar",
-                key("⌘ B", "Ctrl Shift B"),
+                self.hint(Shortcut::Sidebar),
                 I::Panel,
                 Sidebar,
             );
             add(
                 "New host",
-                key("⌘ N", "Ctrl Shift N"),
+                self.hint(Shortcut::NewHost),
                 I::Server,
                 Edit(Kind::Host, None),
             );
             add(
                 "New group",
-                key("⇧ ⌘ N", "Ctrl Shift G"),
+                self.hint(Shortcut::NewGroup),
                 I::Folder,
                 Edit(Kind::Group, None),
             );
             add(
                 "Credentials",
-                key("⇧ ⌘ L", "Ctrl Shift L"),
+                self.hint(Shortcut::Credentials),
                 I::Key,
                 Show(Credentials),
             );
             add("New credential", "", I::Plus, Edit(Kind::Credential, None));
             add(
                 "OpenSSH diagnostics",
-                key("⇧ ⌘ I", "Ctrl Shift I"),
+                self.hint(Shortcut::Diagnostics),
                 I::Term,
                 Show(Diagnostics),
             );
             add(
                 "Activity",
-                key("⇧ ⌘ A", "Ctrl Shift A"),
+                self.hint(Shortcut::Activity),
                 I::Activity,
                 Show(Activity),
             );
             if !self.demo() {
                 add(
                     "Snippets",
-                    key("⇧ ⌘ X", "Ctrl Shift X"),
+                    self.hint(Shortcut::Snippets),
                     I::Script,
                     Show(Snippets),
                 );
                 add(
                     "Files and transfers",
-                    key("⇧ ⌘ U", "Ctrl Shift U"),
+                    self.hint(Shortcut::Files),
                     I::Folder,
                     File(files::Action::Toggle),
                 );
@@ -771,7 +775,7 @@ impl Shell {
                 );
                 add(
                     "SSH tunnels",
-                    key("⇧ ⌘ J", "Ctrl Shift J"),
+                    self.hint(Shortcut::Tunnels),
                     I::Route,
                     Show(Tunnels),
                 );
@@ -780,16 +784,45 @@ impl Shell {
                 }
                 add(
                     "Connection history",
-                    key("⌘ Y", "Ctrl Shift Y"),
+                    self.hint(Shortcut::History),
                     I::History,
                     Show(History),
                 );
                 add("Import Omassh database", "", I::Layers, Show(Import));
             }
-            add("Switch theme", "", I::Sun, Theme);
+            add(
+                "Choose theme",
+                self.hint(Shortcut::Themes),
+                I::Sun,
+                Show(Settings),
+            );
+            add(
+                "Keyboard shortcuts",
+                self.hint(Shortcut::Keys),
+                I::Palette,
+                Pref(preferences::Action::Page(preferences::Page::Keys)),
+            );
+            add(
+                "Command palette",
+                self.hint(Shortcut::Palette),
+                I::Palette,
+                Show(Commands),
+            );
+            add(
+                "Next tab",
+                self.hint(Shortcut::TabNext),
+                I::Right,
+                NextTab(false),
+            );
+            add(
+                "Previous tab",
+                self.hint(Shortcut::TabPrev),
+                I::Left,
+                NextTab(true),
+            );
             add(
                 "Settings",
-                key("⌘ ,", "Ctrl ,"),
+                self.hint(Shortcut::Settings),
                 I::Settings,
                 Show(Settings),
             );
@@ -797,34 +830,34 @@ impl Shell {
                 if self.terminal().is_some() {
                     add(
                         "Find in terminal",
-                        key("⌘ F", "Ctrl Shift F"),
+                        self.hint(Shortcut::Find),
                         I::Search,
                         Show(Find(id)),
                     );
                 }
                 add(
                     "Rename session",
-                    key("⇧ ⌘ M", "Ctrl Shift M"),
+                    self.hint(Shortcut::Rename),
                     I::Edit,
                     Show(Rename(id)),
                 );
                 if self.can_reconnect(id, cx) {
                     add(
                         "Reconnect in this pane",
-                        key("⌘ R", "Ctrl Shift R"),
+                        self.hint(Shortcut::Retry),
                         I::Route,
                         Show(Recover(id)),
                     );
                 }
                 add(
                     "Split right",
-                    key("⌘ D", "Ctrl Shift D"),
+                    self.hint(Shortcut::SplitRight),
                     I::SplitRight,
                     Split(Axis::Right),
                 );
                 add(
                     "Split down",
-                    key("⇧ ⌘ D", "Ctrl Shift E"),
+                    self.hint(Shortcut::SplitDown),
                     I::SplitDown,
                     Split(Axis::Down),
                 );
@@ -836,18 +869,29 @@ impl Shell {
                 {
                     add(
                         "Zoom or restore pane",
-                        key("⇧ ⌘ Enter", "Ctrl Shift Enter"),
+                        self.hint(Shortcut::Zoom),
                         I::Zoom,
                         Zoom,
                     );
-                    add("Next pane", "Alt →", I::Right, NextPane(false));
+                    add(
+                        "Previous pane",
+                        self.hint(Shortcut::PrevPane),
+                        I::Left,
+                        NextPane(true),
+                    );
+                    add(
+                        "Next pane",
+                        self.hint(Shortcut::NextPane),
+                        I::Right,
+                        NextPane(false),
+                    );
                 }
                 if self.terminal().is_none() {
                     add("Clear terminal", "Ctrl L", I::Term, Clear);
                 }
                 add(
                     "Detach pane",
-                    key("⌘ W", "Ctrl Shift W"),
+                    self.hint(Shortcut::Detach),
                     I::Detach,
                     Detach(id),
                 );
@@ -855,7 +899,7 @@ impl Shell {
                     if !self.demo() && self.session_state(id, cx) == Some(State::Unavailable) {
                         add(
                             "Reattach terminal",
-                            key("⌘ R", "Ctrl Shift R"),
+                            self.hint(Shortcut::Retry),
                             I::Term,
                             Reattach(id),
                         );
@@ -871,7 +915,7 @@ impl Shell {
             }
             for (&id, h) in &data.hosts {
                 let shortcut = if self.ws.host() == Some(id) {
-                    key("⌘ E", "Ctrl Shift H")
+                    self.hint(Shortcut::EditHost)
                 } else {
                     ""
                 };

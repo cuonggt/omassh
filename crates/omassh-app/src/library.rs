@@ -538,7 +538,7 @@ impl Shell {
     pub fn start_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
         let data = &self.ws.catalog;
-        let mac = cfg!(target_os = "macos");
+
         let empty = data.hosts.is_empty();
         let mut page = col().w(px((width - 36.).min(328.))).gap(px(8.));
         if let Database::Unavailable(reason) = self.database {
@@ -592,11 +592,7 @@ impl Shell {
                 "Switch space",
                 Icon::Layers,
                 crate::spaces::Page::Browse.show(),
-                if mac {
-                    "⇧ ⌘ Space"
-                } else {
-                    "Ctrl Shift Space"
-                },
+                self.hint(Shortcut::Spaces),
             ));
         }
         if !self.ws.sessions.is_empty() {
@@ -604,7 +600,7 @@ impl Shell {
                 "Switch session",
                 Icon::Term,
                 Cmd::Show(Overlay::Sessions),
-                if mac { "⇧ ⌘ S" } else { "Ctrl Shift S" },
+                self.hint(Shortcut::Sessions),
             ));
         }
         if !empty {
@@ -612,14 +608,14 @@ impl Shell {
                 "Find host",
                 Icon::Search,
                 Cmd::Show(Overlay::Hosts),
-                if mac { "⌘ K" } else { "Ctrl Shift K" },
+                self.hint(Shortcut::Hosts),
             ));
         }
         actions.push((
             "New host",
             Icon::Plus,
             Cmd::Edit(Kind::Host, None),
-            if mac { "⌘ N" } else { "Ctrl Shift N" },
+            self.hint(Shortcut::NewHost),
         ));
         if !self.demo() {
             actions.push((
@@ -634,7 +630,7 @@ impl Shell {
                 "Credentials",
                 Icon::Key,
                 Cmd::Show(Overlay::Credentials),
-                if mac { "⇧ ⌘ L" } else { "Ctrl Shift L" },
+                self.hint(Shortcut::Credentials),
             ));
         }
         for (i, (label, ic, cmd, shortcut)) in actions.into_iter().enumerate() {
@@ -649,7 +645,7 @@ impl Shell {
                     .child(label)
                     .child(spacer())
                     .when(!shortcut.is_empty() && width > 320., |d| {
-                        d.child(key(shortcut, c))
+                        d.child(key(shortcut.to_owned(), c))
                     })
                     .when(shortcut.is_empty(), |d| {
                         d.child(icon(Icon::Right).size(px(13.)))

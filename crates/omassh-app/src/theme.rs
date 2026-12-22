@@ -6,6 +6,10 @@ use std::{fs, io, path::PathBuf};
 #[serde(default)]
 pub struct Settings {
     pub light: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    #[serde(skip)]
+    pub palette: Option<crate::preferences::Palette>,
     pub width: f32,
     pub sidebar: bool,
     pub font: u8,
@@ -17,6 +21,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             light: false,
+            theme: None,
+            palette: None,
             width: 258.,
             sidebar: true,
             font: 14,
@@ -28,11 +34,14 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(path: &std::path::Path) -> io::Result<Self> {
-        let mut s: Self = match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
-            Err(e) => return Err(e),
-        };
+        match fs::read(path) {
+            Ok(bytes) => Self::decode(&bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+    pub fn decode(bytes: &[u8]) -> io::Result<Self> {
+        let mut s: Self = serde_json::from_slice(bytes)?;
         s.width = s.width.clamp(194., 420.);
         s.font = s.font.clamp(11, 22);
         Ok(s)
@@ -71,16 +80,21 @@ impl Settings {
         }
         dirs::config_dir().map(|p| p.join("omassh-desktop/settings.json"))
     }
-    pub fn save(&self, path: &std::path::Path) -> io::Result<()> {
+    pub fn save(&self, path: &std::path::Path) -> io::Result<Vec<u8>> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(tmp, path)
+        let bytes = serde_json::to_vec_pretty(self)?;
+        crate::preferences::write_file(path, &bytes, false)?;
+        Ok(bytes)
     }
     pub fn colors(&self) -> Colors {
-        if self.light {
+        self.palette
+            .map_or_else(|| Self::default_colors(self.light), |p| p.ui)
+    }
+
+    pub fn default_colors(light: bool) -> Colors {
+        if light {
             Colors {
                 chrome: 0xebeef3,
                 base: 0xffffff,
@@ -116,7 +130,7 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colors {
     pub chrome: u32,
     pub base: u32,

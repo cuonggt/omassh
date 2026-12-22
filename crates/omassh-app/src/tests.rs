@@ -879,7 +879,20 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
             .read_with(cx, |t, _| t.visible_text())
             .contains("unrelated-query")
     );
-    cx.simulate_input("echo after-$token");
+    // Rebind a function key while an unsent line is on the remote PTY.
+    // Both the preview and the recorder must leave that line intact.
+    cx.simulate_input("echo after-");
+    keys(cx, "cmd-,", "ctrl-,");
+    cx.simulate_keystrokes("down escape");
+    keys(cx, "cmd-,", "ctrl-,");
+    cx.simulate_keystrokes("tab enter f8 escape f8");
+    shell.read_with(cx, |s, _| assert_eq!(s.overlay, Some(Overlay::Commands)));
+    cx.simulate_keystrokes("escape");
+    keys(cx, "cmd-,", "ctrl-,");
+    cx.simulate_keystrokes("tab");
+    click(cx, "Restore shortcut");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("$token");
     cx.simulate_keystrokes("enter");
     wait(cx, "after-omassh");
     keys(cx, "cmd-w", "ctrl-shift-w");

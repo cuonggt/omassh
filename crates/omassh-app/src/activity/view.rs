@@ -2,12 +2,6 @@ use super::{Action, Entry, Filter, Level, Source};
 use crate::{Cmd, Shell, theme::*, ui::Tip};
 use gpui::{prelude::*, *};
 
-const SHORTCUT: &str = if cfg!(target_os = "macos") {
-    "⇧ ⌘ A"
-} else {
-    "Ctrl ⇧ A"
-};
-
 impl Filter {
     fn name(self) -> &'static str {
         match self {
@@ -79,11 +73,12 @@ impl Shell {
                 .h(px(26.))
                 .child(icon(Icon::Left))
                 .child("Return")
-                .child(key(SHORTCUT, c))
+                .child(key(self.hint(crate::Shortcut::Activity).to_owned(), c))
             })
     }
 
     pub fn activity_indicator(&self, w: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let shortcut = self.hint(crate::Shortcut::Activity).to_owned();
         let c = self.prefs.colors();
         let count = self.activity_feed(false, cx).attention;
         let back = self.activity.returning(self.overlay, self.ws.active());
@@ -118,9 +113,11 @@ impl Shell {
         .when(w >= 900. || back, |d| {
             d.child(if back { "Return" } else { "Activity" })
         })
-        .when(back && w >= 900., |d| d.child(key(SHORTCUT, c)))
+        .when(back && w >= 900., |d| {
+            d.child(key(self.hint(crate::Shortcut::Activity).to_owned(), c))
+        })
         .when(!back && count > 0, |d| d.child(count.to_string()))
-        .tooltip(move |_, cx| cx.new(|_| Tip(format!("{title}  ·  {SHORTCUT}"), c)).into())
+        .tooltip(move |_, cx| cx.new(|_| Tip(format!("{title}  ·  {shortcut}"), c)).into())
     }
 
     fn activity_detail(&self, row_data: &Entry, cx: &mut Context<Self>) -> Div {
@@ -275,7 +272,7 @@ impl Shell {
                 if attention == 0 { c.muted } else { c.amber },
             ))
             .child(spacer())
-            .child(key(SHORTCUT, c))
+            .child(key(self.hint(crate::Shortcut::Activity).to_owned(), c))
             .child(self.tool(
                 "activity-close",
                 "Close activity",

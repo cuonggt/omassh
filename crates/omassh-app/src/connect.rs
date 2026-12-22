@@ -8,7 +8,7 @@ use crate::{
     workspace::Axis,
 };
 use gpui::{prelude::*, *};
-use omassh_terminal::{Rgb as Color, TerminalView, Theme};
+use omassh_terminal::TerminalView;
 use std::{collections::HashSet, ffi::OsString};
 
 use omassh_core::vault::{self, Reference, Secret};
@@ -292,31 +292,6 @@ pub fn direct_login(config: &str) -> Result<(), &'static str> {
         }
     }
     Ok(())
-}
-
-impl Settings {
-    pub fn terminal_theme(&self) -> Theme {
-        let c = self.colors();
-        let h = Color::hex;
-        let palette = if self.light {
-            [
-                0x202a40, 0xb42642, 0x147458, 0x98570c, 0x235aae, 0x6540a0, 0x126882, 0x707a90,
-                0x596677, 0xc13254, 0x08755f, 0x935703, 0x235ab9, 0x7540bb, 0x006e88, 0x374566,
-            ]
-        } else {
-            [
-                0x32344a, 0xf7768e, 0x73d6ac, 0xe0af68, 0x8cb4ff, 0xbb9af7, 0x69cbd4, 0xc1c9df,
-                0x65738a, 0xff8097, 0x94e8bd, 0xf1bc74, 0x99bfff, 0xc5adff, 0x89ddff, 0xe7ebf8,
-            ]
-        };
-        Theme {
-            fg: h(c.text),
-            bg: h(c.base),
-            cursor: h(c.blue),
-            selection_bg: h(c.selected),
-            palette16: palette.map(h),
-        }
-    }
 }
 
 impl Shell {

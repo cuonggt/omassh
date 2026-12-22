@@ -16,7 +16,9 @@
 > script for multiple hosts. Use [Activity](docs/desktop.md#activity)
 > (Cmd+Shift+A or Ctrl+Shift+A) to check failures, peek at output and
 > return to the same pane. Organize tabs into [saved spaces](docs/desktop.md#saved-spaces)
-> with Cmd+Shift+Space or Ctrl+Shift+Space. The Go client is documented below.
+> with Cmd+Shift+Space or Ctrl+Shift+Space. Open **Settings** to
+> [preview themes and record shortcuts](docs/desktop.md#themes-and-shortcuts).
+> Linux users can follow Omarchy's current colors. The Go client is documented below.
 
 A keyboard-driven SSH client for the terminal — Termius's data model, lazygit's
 interaction model, running on top of real OpenSSH.

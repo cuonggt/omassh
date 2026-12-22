@@ -3,7 +3,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 impl Shell {
-    fn edit_selected(&self, cx: &App) -> Option<Cmd> {
+    pub fn edit_selected(&self, cx: &App) -> Option<Cmd> {
         if matches!(
             self.overlay,
             Some(
@@ -44,6 +44,12 @@ impl Shell {
                 }
                 Some(e.values.entry(e.focus).or_default())
             }
+            Some(Overlay::Settings)
+                if self.preferences.page == preferences::Page::Keys
+                    && self.preferences.recording.is_none() =>
+            {
+                Some(&mut self.query)
+            }
             Some(
                 Overlay::Settings
                 | Overlay::Spaces(spaces::Page::Remove(_))
@@ -62,7 +68,13 @@ impl Shell {
             None => self.active_mut().map(|s| &mut s.input),
         }
     }
-    fn edited(&mut self, cx: &mut Context<Self>) {
+    pub fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Settings) {
+            self.choice = 0;
+            self.picker.scroll_to_item(0);
+            cx.notify();
+            return;
+        }
         if matches!(self.overlay, Some(Overlay::Spaces(_))) {
             return self.space_edited(cx);
         }
@@ -95,6 +107,42 @@ impl Shell {
             screen.scroll_to_bottom();
         }
         cx.notify();
+    }
+    // Run in capture so a bound function key never reaches the PTY. Leave
+    // unbound keys and input-method composition to the focused view.
+    pub fn workspace_shortcut(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.overlay.is_some() || self.keygen.is_some() || self.saving || self.marked.is_some() {
+            return false;
+        }
+        let k = &e.keystroke;
+        // Most events are ordinary text. Avoid consulting either the
+        // keymap or terminal entity for those.
+        if !(k.modifiers.platform
+            || k.modifiers.control
+            || k.modifiers.alt
+            || k.key.starts_with('f') && k.key.len() > 1)
+        {
+            return false;
+        }
+        let terminal = self.terminal();
+        if terminal.is_some_and(|t| t.read(cx).is_composing()) {
+            return false;
+        }
+        let Some(binding) = self
+            .preferences
+            .keys
+            .lookup(&e.keystroke, terminal.is_some())
+        else {
+            return false;
+        };
+        let Some(cmd) = binding.command(self, cx) else {
+            return false;
+        };
+        if !e.is_held {
+            self.dispatch(cmd, cx);
+            self.guard_enter = e.keystroke.key == "enter";
+        }
+        true
     }
     pub fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         use Cmd::*;
@@ -131,28 +179,23 @@ impl Shell {
             }
             return;
         }
-        if shortcut && m.shift && self.marked.is_none() && self.overlay.is_none() {
-            let command = match key {
-                "space" => Some(spaces::Page::Browse.show()),
-                "[" | "{" | "]" | "}" if self.ws.spaces.items.len() > 1 => {
-                    Some(Space(spaces::Action::Cycle(matches!(key, "[" | "{"))))
-                }
-                _ => None,
-            };
-            if let Some(command) = command {
-                if !e.is_held {
-                    self.dispatch(command, cx);
-                }
+        if self.overlay == Some(Settings) {
+            if self.preferences_key(e, window, cx) {
                 window.prevent_default();
                 cx.stop_propagation();
-                return;
             }
+            return;
         }
-        if key == "a"
-            && shortcut
-            && m.shift
+        // The workspace already handled this event in capture. Popovers
+        // have their own focus, so only consult global bindings here.
+        let binding = if self.overlay.is_some() {
+            self.preferences.keys.lookup(&e.keystroke, false)
+        } else {
+            None
+        };
+        if binding == Some(Shortcut::Activity)
             && self.marked.is_none()
-            && (matches!(self.overlay, None | Some(Activity | Commands | Files))
+            && (matches!(self.overlay, Some(Activity | Commands | Files))
                 || self.activity.returning(self.overlay, self.ws.active()))
         {
             if !e.is_held {
@@ -186,7 +229,7 @@ impl Shell {
             return;
         }
         if self.overlay == Some(Files) {
-            if key == "u" && shortcut && m.shift {
+            if binding == Some(Shortcut::Files) {
                 self.dispatch(Dismiss, cx);
             } else if (m.control || m.platform || m.alt)
                 && !(m.secondary(cx) && matches!(key, "enter" | "w" | "r"))
@@ -296,9 +339,6 @@ impl Shell {
             return;
         }
         let command = match key {
-            "x" if shortcut && m.shift && !self.demo() => Some(Show(Snippets)),
-            "u" if shortcut && m.shift && !self.demo() => Some(File(files::Action::Toggle)),
-            "j" if shortcut && m.shift && !self.demo() => Some(Show(Tunnels)),
             "n" if self.overlay == Some(Tunnels) && m.secondary(cx) => Some(Edit(
                 if self.ws.catalog.hosts.is_empty() {
                     Kind::Host
@@ -341,11 +381,6 @@ impl Shell {
                     omassh_terminal::Direction::Older
                 }))
             }
-            "f" if shortcut && self.terminal().is_some() => active.map(|id| Show(Find(id))),
-            "m" if shortcut && m.shift => active.map(|id| Show(Rename(id))),
-            "r" if shortcut && self.overlay.is_none() => {
-                active.and_then(|id| self.recovery(id, cx))
-            }
             "escape" if self.overlay.is_some() => Some(Dismiss),
             "escape"
                 if self.terminal().is_none()
@@ -354,12 +389,6 @@ impl Shell {
             {
                 Some(Zoom)
             }
-            "," if m.secondary(cx) => Some(Show(Settings)),
-            "n" if shortcut && mac && m.shift => Some(Edit(Kind::Group, None)),
-            "g" if shortcut && !mac => Some(Edit(Kind::Group, None)),
-            "n" if shortcut => Some(Edit(Kind::Host, None)),
-            "o" if shortcut && m.shift => Some(Show(SshHosts)),
-            "y" if shortcut && !self.demo() => Some(Show(History)),
             "backspace"
                 if m.secondary(cx)
                     && m.shift
@@ -368,26 +397,40 @@ impl Shell {
             {
                 Some(Show(ClearHistory))
             }
-            "s" if shortcut && m.shift => Some(Show(Sessions)),
-            "i" if shortcut && m.shift => Some(Show(Diagnostics)),
-            "l" if shortcut && m.shift => Some(Show(Credentials)),
-            "e" if shortcut && mac => self.edit_selected(cx),
-            "h" if shortcut && !mac => self.edit_selected(cx),
-            "k" if shortcut => Some(Show(Hosts)),
-            "p" if shortcut && m.shift => Some(Show(Commands)),
-            "t" if shortcut => Some(Show(New)),
-            "b" if shortcut => Some(Sidebar),
             "w" if shortcut && self.overlay.is_some() => Some(Dismiss),
-            "w" if shortcut => active.map(Detach),
-            "d" if shortcut && mac && m.shift => Some(Split(Axis::Down)),
-            "d" if shortcut => Some(Split(Axis::Right)),
-            "e" if shortcut && !mac => Some(Split(Axis::Down)),
-            "enter" if shortcut && m.shift => Some(Zoom),
-            "left" | "right" if m.alt => Some(NextPane(key == "left")),
-            "tab" if m.control => Some(NextTab(m.shift)),
             "l" if m.control && self.terminal().is_none() && self.overlay.is_none() => Some(Clear),
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if m.secondary(cx) => {
                 Some(Select(key.parse::<usize>().unwrap() - 1))
+            }
+            // Editors, reviews and confirmation dialogs above own their keys.
+            // Only the picker shortcuts apply outside the workspace.
+            _ if matches!(
+                self.overlay,
+                Some(
+                    Hosts
+                        | New
+                        | SshHosts
+                        | Sessions
+                        | Commands
+                        | Credentials
+                        | History
+                        | Tunnels
+                        | FileHosts
+                )
+            ) && self.marked.is_none() =>
+            {
+                binding
+                    .filter(|b| {
+                        !matches!(
+                            b,
+                            Shortcut::Detach
+                                | Shortcut::Retry
+                                | Shortcut::SpaceNext
+                                | Shortcut::SpacePrev
+                                | Shortcut::Activity
+                        )
+                    })
+                    .and_then(|b| b.command(self, cx))
             }
             _ => None,
         };

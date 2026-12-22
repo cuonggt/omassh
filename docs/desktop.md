@@ -666,13 +666,109 @@ from saved jump routes and tunnel rules and close its sessions, including
 detached ones. Stop any tunnel still running through the old host.
 Disconnect Files if it is browsing that host.
 
-## Preferences and tests
+## Themes and shortcuts
 
-The app saves window bounds, appearance, font size, address visibility,
-sidebar visibility and width in `omassh-desktop/settings.json` under the operating system's config
-directory. On macOS this is below `~/Library/Application Support`.
+Open **Settings** with the gear, **Cmd+,** on macOS or **Ctrl+,** elsewhere.
+**Tab** switches between **Look** and **Shortcuts**. You can also search
+the command palette for **Choose theme** or **Keyboard shortcuts**.
+
+The desktop profile lives under `omassh-desktop` in the operating system's
+config directory. On macOS this is below `~/Library/Application Support`.
 Set `OMASSH_APP_HOME` to isolate preferences and saved connections.
-An unreadable file is left intact and the footer reports temporary settings.
+These JSON files are separate from the Go client's YAML configuration.
+
+| File | What it controls |
+|---|---|
+| `settings.json` | Theme name, terminal font size, sidebar, address visibility and saved window bounds |
+| `themes/<name>.json` | Terminal palette and optional interface colors |
+| `keys.json` | Shortcut overrides for workspace commands |
+
+Omassh checks the files in the background about once a second. Edits apply
+to open windows and attached terminals without reconnecting. Window bounds
+take effect at launch. On a bad edit, check the warning in Settings. The
+app keeps the last working values for that file, or defaults at startup.
+Correct the file and save it again to resume live updates. The app leaves
+a malformed settings or shortcut file intact.
+
+### Look
+
+The check mark identifies the saved theme. Use **Up** or **Down** to
+preview across the workspace. **Enter** saves and **Escape** cancels the
+preview. Clicking a theme saves it immediately. Choose from Graphite,
+Ink, Moss and Paper, or select **Duplicate theme** to create and reveal
+a new editable copy. Omassh chooses an unused filename.
+
+To use a theme file directly, put it in `themes/` and select the filename
+without `.json`. For example, set `"theme": "harbor"` in `settings.json`
+to select `themes/harbor.json`. Profiles using the earlier `light` setting
+open with Paper or Graphite. **Restore defaults** resets the look and
+workspace preferences and keeps your theme and shortcut files.
+
+The palette follows [Herdr's desktop theme format](https://github.com/herdrdev/herdr-app/blob/master/defaults/AGENTS.md).
+Use six-digit RGB colors and exactly 16 ANSI entries in normal then bright
+order. The cursor defaults to the foreground. Panel shades derive from
+the palette. A small `colors` object can override them.
+
+```json
+{
+  "background": "#101920",
+  "foreground": "#e0eff3",
+  "selection": "#314454",
+  "cursor": "#93d7e7",
+  "ansi": [
+    "#243340", "#f08686", "#8bd6ac", "#eeb778",
+    "#89c4f5", "#c9acfc", "#76d4d9", "#c3d5df",
+    "#607887", "#ffa2a2", "#b4efbc", "#ffd597",
+    "#a4d3fa", "#dabdff", "#a0eaed", "#f4fbff"
+  ],
+  "colors": { "chrome": "#192731", "accent": "#93d7e7" }
+}
+```
+
+The supported interface roles are `canvas`, `chrome`, `panel`, `hover`,
+`selected`, `border`, `text`, `muted`, `dim`, `accent`, `purple`, `green`
+and `amber`. File names must be different from the built-in names
+`graphite`, `ink`, `moss`, `paper` and `omarchy`.
+
+### Omarchy on Linux
+
+Choose **Omarchy** in **Look** to follow the desktop. It appears when
+Omassh can read `~/.local/state/omarchy/current/theme/colors.toml` or the
+older `~/.config/omarchy/current/theme/colors.toml`. Both named colors
+and numbered `color0` through `color15` are supported. Omassh follows
+directory and symlink replacements, even if two files have the same size
+and timestamp. It never writes to the Omarchy theme.
+
+### Shortcuts
+
+Search by command name, ID or shortcut. Select a row and press **Enter**
+or click it, then press the new shortcut. **Escape** cancels recording.
+A conflict identifies the command already using that key. Use the reset
+arrow or **Cmd/Ctrl+Shift+Backspace** to restore the selected command.
+The command palette shows current bindings.
+
+**Show keys.json** reveals the file and creates it if missing. Every
+command ID is listed beside its name in **Shortcuts**. Each assignment
+replaces that command's default. Leave other commands out to keep their
+defaults. Remove an override to restore a default, or use `{}` for all
+defaults. For example, this gives the command palette F8 and reserves F7
+for search while a terminal has focus.
+
+```json
+{
+  "global": { "f8": "app.palette" },
+  "terminal": { "f7": "terminal.search" }
+}
+```
+
+Assign each command once. The same key can appear in both sections.
+The terminal binding takes priority in a focused terminal. Use GPUI names
+such as `cmd-shift-p`, `ctrl-shift-p` or `f8`. Plain typing and ordinary
+shell controls such as Ctrl+C stay with the terminal. Clipboard, quit,
+numbered tab selection and local form or confirmation keys keep their
+separate behavior. Bindings only invoke the listed app commands.
+
+## Tests
 
 ```sh
 go test ./hack/desktop-import ./hack/desktop-loopback
@@ -701,6 +797,9 @@ and an Activity round trip to a detached terminal. GPUI tests cover selection
 as runs finish, pending overwrites, stale clicks and zoomed pane focus.
 Spaces tests exercise keyboard navigation, moving split tabs, failed saves,
 returning to empty spaces, older layouts and invalid session placements.
+Preference tests cover live edits, invalid files, shortcut conflicts,
+theme previews and Omarchy symlink swaps. The interactive SSH test also
+rebinds a function key in the middle of a pending shell command.
 
 ```sh
 cargo test --locked -p omassh-core the_go_writer -- --ignored

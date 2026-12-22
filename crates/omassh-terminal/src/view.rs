@@ -270,6 +270,10 @@ impl TerminalView {
         self.vt().frame().text()
     }
 
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
     }

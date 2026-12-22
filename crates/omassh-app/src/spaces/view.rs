@@ -7,11 +7,6 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-const SHORTCUT: &str = if cfg!(target_os = "macos") {
-    "⇧ ⌘ Space"
-} else {
-    "Ctrl ⇧ Space"
-};
 fn primary(k: &str) -> String {
     format!(
         "{} {k}",
@@ -60,7 +55,11 @@ impl Shell {
             .iter()
             .enumerate()
             .any(|(i, s)| i != self.ws.spaces.active && self.space_unread(s));
-        let tip = format!("Switch space  ·  {SHORTCUT}\n{}", space.name);
+        let tip = format!(
+            "Switch space  ·  {}\n{}",
+            self.hint(crate::Shortcut::Spaces),
+            space.name
+        );
         self.button("space-switcher", "Switch space", Page::Browse.show(), cx)
             .w(px(width.clamp(28., 155.)))
             .h(px(28.))

@@ -534,14 +534,7 @@ impl Shell {
                 .child(icon(Icon::Search).size(px(14.)))
                 .child(div().truncate().child("Find host or session"))
                 .child(spacer())
-                .child(key(
-                    if cfg!(target_os = "macos") {
-                        "⌘ K"
-                    } else {
-                        "Ctrl ⇧ K"
-                    },
-                    c,
-                )),
+                .child(key(self.hint(Shortcut::Hosts).to_owned(), c)),
             )
             .child(
                 row()
@@ -1010,113 +1003,6 @@ impl Shell {
         }
     }
 
-    fn settings(&self, cx: &mut Context<Self>) -> Div {
-        let c = self.prefs.colors();
-        let mut list = col().w(px(428.)).p(px(20.)).gap(px(10.)).child(
-            row()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(16.))
-                        .child("Settings"),
-                )
-                .child(spacer())
-                .child(self.tool("dismiss", "Close settings", Icon::Close, Cmd::Dismiss, cx)),
-        );
-        for (name, value, cmd, ic) in [
-            ("Appearance", self.prefs.light, Cmd::Theme, Icon::Sun),
-            ("Sidebar", self.prefs.sidebar, Cmd::Sidebar, Icon::Panel),
-            (
-                "Show addresses",
-                self.prefs.show_addresses,
-                Cmd::Addresses,
-                Icon::Server,
-            ),
-        ] {
-            let state = match (cmd, value) {
-                (Cmd::Theme, true) => "Light",
-                (Cmd::Theme, false) => "Dark",
-                (_, true) => "On",
-                _ => "Off",
-            };
-            list = list.child(
-                self.button(name, name, cmd, cx)
-                    .px(px(10.))
-                    .h(px(39.))
-                    .gap(px(10.))
-                    .bg(rgb(c.base))
-                    .child(icon(ic).text_color(rgb(c.muted)))
-                    .child(name)
-                    .child(spacer())
-                    .child(div().text_color(rgb(c.blue)).child(state)),
-            );
-        }
-        if !self.demo() {
-            list = list.child(
-                self.button(
-                    "import",
-                    "Import Omassh database",
-                    Cmd::Show(Overlay::Import),
-                    cx,
-                )
-                .px(px(10.))
-                .h(px(39.))
-                .gap(px(10.))
-                .bg(rgb(c.base))
-                .child(icon(Icon::Layers).text_color(rgb(c.muted)))
-                .child("Import Omassh database")
-                .child(spacer())
-                .child(icon(Icon::Right).size(px(13.))),
-            );
-        }
-        list.child(
-            self.button(
-                "ssh-info",
-                "OpenSSH diagnostics",
-                Cmd::Show(Overlay::Diagnostics),
-                cx,
-            )
-            .px(px(10.))
-            .h(px(39.))
-            .gap(px(10.))
-            .bg(rgb(c.base))
-            .child(icon(Icon::Term).text_color(rgb(c.muted)))
-            .child("OpenSSH diagnostics")
-            .child(spacer())
-            .child(div().text_color(rgb(c.blue)).child(self.client_label()))
-            .child(icon(Icon::Right).size(px(13.))),
-        )
-        .child(
-            row()
-                .gap(px(10.))
-                .px(px(10.))
-                .h(px(39.))
-                .child(icon(Icon::Term))
-                .child("Terminal font size")
-                .child(spacer())
-                .child(self.tool("smaller", "Smaller", Icon::Minus, Cmd::Size(-1), cx))
-                .child(format!("{} px", self.prefs.font))
-                .child(self.tool("larger", "Larger", Icon::Plus, Cmd::Size(1), cx)),
-        )
-        .child(
-            row()
-                .child(
-                    self.button("reset", "Restore defaults", Cmd::Reset, cx)
-                        .p_2()
-                        .text_color(rgb(c.blue))
-                        .child("Restore defaults"),
-                )
-                .child(spacer())
-                .child(
-                    self.button("done", "Done", Cmd::Dismiss, cx)
-                        .bg(rgb(c.selected))
-                        .px_3()
-                        .py_1()
-                        .child("Done"),
-                ),
-        )
-    }
-
     fn modal(&mut self, overlay: Overlay, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
         let mut base = div()
@@ -1216,7 +1102,10 @@ impl Shell {
                 .child(frame.child(self.diagnostics(cx)));
         }
         if overlay == Overlay::Settings {
-            return base.child(frame.child(self.settings(cx)));
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.settings(cx)));
         }
         let (title, action) = match overlay {
             Overlay::History => ("Search connection history", "Review"),
@@ -1308,17 +1197,14 @@ impl Shell {
                         .text_size(px(12.))
                         .text_color(rgb(c.dim))
                         .child(match overlay {
-                            Overlay::History => "Recent launches",
-                            Overlay::Commands => title,
-                            Overlay::Sessions => "Sessions",
-                            Overlay::Credentials => "Credentials",
-                            _ => {
-                                if cfg!(target_os = "macos") {
-                                    "⌘ E  Edit     Shift ↵  Right     Alt ↵  Down"
-                                } else {
-                                    "Ctrl ⇧ H  Edit     Shift ↵  Right     Alt ↵  Down"
-                                }
-                            }
+                            Overlay::History => "Recent launches".to_owned(),
+                            Overlay::Commands => title.to_owned(),
+                            Overlay::Sessions => "Sessions".to_owned(),
+                            Overlay::Credentials => "Credentials".to_owned(),
+                            _ => format!(
+                                "{}  Edit     Shift ↵  Right     Alt ↵  Down",
+                                self.hint(Shortcut::EditHost)
+                            ),
                         })
                         .child(spacer())
                         .when(
@@ -1387,7 +1273,7 @@ impl Render for Shell {
                 if !e.is_held {
                     s.guard_enter = false;
                 }
-                if s.guard_enter && e.keystroke.key == "enter" {
+                if (s.guard_enter && e.keystroke.key == "enter") || s.workspace_shortcut(e, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
                 }
@@ -1520,6 +1406,18 @@ impl Render for Shell {
             );
         if let Some(msg) = self.resume_warning {
             footer = footer.child(div().truncate().text_color(rgb(c.amber)).child(msg))
+        } else if let Some(msg) = self.preferences.warning() {
+            footer = footer.child(
+                self.button(
+                    "check-preferences",
+                    "Check preferences",
+                    Cmd::Show(Overlay::Settings),
+                    cx,
+                )
+                .min_w_0()
+                .text_color(rgb(c.amber))
+                .child(div().truncate().child(msg.to_owned())),
+            )
         } else if let Some(msg) = &self.warning {
             footer = footer.child(div().truncate().child(msg.clone()))
         } else if let Some(Overlay::Find(id)) = self.overlay {
@@ -1597,24 +1495,17 @@ impl Render for Shell {
                 .px_2()
                 .gap_2()
                 .child("Commands")
-                .child(key(
-                    if cfg!(target_os = "macos") {
-                        "⇧ ⌘ P"
-                    } else {
-                        "Ctrl ⇧ P"
-                    },
-                    c,
-                )),
+                .child(key(self.hint(Shortcut::Palette).to_owned(), c)),
             )
             .child(self.tool(
                 "appearance",
                 "Switch theme",
-                if self.prefs.light {
+                if self.prefs.palette.is_some_and(|p| p.light()) {
                     Icon::Sun
                 } else {
                     Icon::Moon
                 },
-                Cmd::Theme,
+                Cmd::Show(Overlay::Settings),
                 cx,
             ));
         content = content.child(footer);

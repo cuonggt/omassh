@@ -167,7 +167,11 @@ impl Shell {
         let command = match key {
             "escape" => page.back(),
             "w" if primary => Cmd::Dismiss,
-            "space" if primary && m.shift => Cmd::Dismiss,
+            _ if self.preferences.keys.lookup(&e.keystroke, false)
+                == Some(crate::Shortcut::Spaces) =>
+            {
+                Cmd::Dismiss
+            }
             "n" if primary && page.picker() => Cmd::Space(Action::Create),
             "t" if primary && page == Page::Browse => {
                 if let Some(id) = self.ws.active() {
