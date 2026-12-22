@@ -1,22 +1,21 @@
 #![cfg(unix)]
 // Exercise the packaged askpass entry point with a one-use fixture secret.
 // The test never accesses the operator's keychain, ssh config or agent.
+use omassh_loopback::{Login, Server, free_port};
 use omassh_terminal::{Rgb, TerminalView, Theme, askpass::Password};
 use std::{
-    io::{BufRead, BufReader},
     path::Path,
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 #[gpui::test]
-#[ignore = "requires Go, OpenSSH, a local PTY and loopback"]
+#[ignore = "requires OpenSSH, a local PTY and loopback"]
 fn a_saved_password_opens_a_verified_loopback_shell(cx: &mut gpui::TestAppContext) {
     loopback(cx, Mode::Interactive);
 }
 
 #[gpui::test]
-#[ignore = "requires Go, OpenSSH, a local PTY and loopback"]
+#[ignore = "requires OpenSSH, a local PTY and loopback"]
 fn reattach_restores_the_same_shell_and_output_while_away(cx: &mut gpui::TestAppContext) {
     loopback(cx, Mode::Persistent);
 }
@@ -42,7 +41,7 @@ fn wait_for(
 }
 
 #[gpui::test]
-#[ignore = "requires Go, OpenSSH and loopback"]
+#[ignore = "requires OpenSSH and loopback"]
 fn a_verified_tunnel_uses_the_one_time_password_channel(cx: &mut gpui::TestAppContext) {
     loopback(cx, Mode::Tunnel);
 }
@@ -57,37 +56,18 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
     use omassh_terminal::holder::{Endpoint, State};
     use std::os::unix::fs::DirBuilderExt;
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
-    let server = tmp.path().join("sshd");
-    assert!(
-        Command::new("go")
-            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-            .args(["build", "-mod=readonly", "-o"])
-            .arg(&server)
-            .arg("./hack/desktop-loopback")
-            .status()
-            .unwrap()
-            .success()
-    );
     let home = tmp.path().join("private");
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&home)
         .unwrap();
-    let mut server = Command::new(server)
-        .arg("--password")
-        .current_dir(&home)
-        .env("PWD", &home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
+    let server = Server::start(&home, Login::Password);
     let password = Password {
         helper: env!("CARGO_BIN_EXE_omassh-app").into(),
         login: "tester@127.0.0.1".into(),
-        value: zeroize::Zeroizing::new(lines.next().unwrap().unwrap()),
+        value: zeroize::Zeroizing::new(server.password.clone()),
     };
-    let port = lines.next().unwrap().unwrap();
+    let port = server.port.to_string();
     let theme = Theme {
         fg: Rgb::hex(0xffffff),
         bg: Rgb::hex(0),
@@ -119,8 +99,7 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
 
     if matches!(mode, Mode::Tunnel) {
         use omassh_terminal::holder::TunnelState;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let bind = listener.local_addr().unwrap().port();
+        let bind = free_port();
         let mut args = Vec::from(args);
         let tty = args.iter().position(|arg| arg == "-tt").unwrap();
         args.splice(
@@ -137,7 +116,6 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
             .map(std::ffi::OsString::from),
         );
         let endpoint = Endpoint::create();
-        drop(listener);
         endpoint
             .launch_tunnel(
                 &home,
@@ -254,6 +232,5 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
         wait_for(cx, &view, |t| t.visible_text().contains("omassh $"));
         cx.update(|cx| view.update(cx, |t, _| t.stop()));
     }
-    drop(server.stdin.take());
-    assert!(server.wait().unwrap().success());
+    server.stop();
 }

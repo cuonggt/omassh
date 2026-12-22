@@ -1,6 +1,5 @@
 use omassh_core::{
     catalog::*,
-    migration::{self, preview},
     store::Store,
     vault::{Reference, Vault},
 };
@@ -8,7 +7,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     fs,
-    process::Command,
 };
 
 #[derive(Default)]
@@ -35,30 +33,79 @@ impl Vault for Keychain {
     }
 }
 
-const SOURCE:&[u8]=br#"{
-    "version":1, "forwards":1,"snippets":1,"history":2,
-    "hosts":[{"id":"a","name":"web","addr":"10.0.1.1","tags":["api","live"],"group_id":"b","port":2222},
-    {"id":"jump","name":"gateway","addr":"10.0.0.1"}],
-    "groups":[{"id":"b","name":"East","parent_id":"p","proxy_jump":"gateway"},
-              {"id":"p","name":"Production","credential_id":"c"}],
-    "credentials":[{"id":"c","name":"Team","kind":"password","user":"deploy"}]
-}"#;
+/// Two hosts. One sits in nested groups that supply its login and its jump
+/// through the other. The password is an item the terminal client saved.
+fn sample() -> Catalog {
+    let mut data = Catalog::default();
+    let team = data.allocate();
+    data.credentials.insert(
+        team,
+        Credential {
+            name: "Team".into(),
+            method: Method::Password,
+            user: "deploy".into(),
+            secret: Some(Reference::Legacy("c".into())),
+            ..Default::default()
+        },
+    );
+    let mut group = |name: &str, profile| {
+        let id = data.allocate();
+        let name = name.into();
+        data.groups.insert(id, Group { name, profile });
+        id
+    };
+    let production = group(
+        "Production",
+        Profile {
+            credential: Some(team),
+            ..Default::default()
+        },
+    );
+    let east = group(
+        "East",
+        Profile {
+            group: Some(production),
+            jump: "gateway".into(),
+            ..Default::default()
+        },
+    );
+    let web = data.allocate();
+    data.put_host(
+        web,
+        Host {
+            name: "web".into(),
+            addr: "10.0.1.1".into(),
+            port: Some(2222),
+            tags: vec!["api".into(), "live".into()],
+            profile: Profile {
+                group: Some(east),
+                ..Default::default()
+            },
+        },
+    );
+    let gateway = data.allocate();
+    data.put_host(
+        gateway,
+        Host {
+            name: "gateway".into(),
+            addr: "10.0.0.1".into(),
+            ..Default::default()
+        },
+    );
+    data
+}
 
 #[test]
-fn preview_is_read_only_and_repeating_an_import_preserves_local_edits_and_deletes() {
+fn links_renames_and_deletions_survive_reopening() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let (mut store, empty) = Store::open(dir).unwrap();
-    let p = preview(SOURCE, &empty, None).unwrap();
-    assert_eq!(p.additions, [2, 2, 1]);
-    assert_eq!(p.remaining, 4);
-    assert!(Store::open(dir).unwrap().1.hosts.is_empty());
-    let mut data = p.candidate.unwrap();
     let vault = Keychain::default();
-    store.save(&mut data, None, &vault).unwrap();
+    let (mut store, empty) = Store::open(dir).unwrap();
+    assert!(empty.hosts.is_empty());
+    store.save(&mut sample(), None, &vault).unwrap();
+    let (mut store, mut data) = Store::open(dir).unwrap();
     let web = data.named(Kind::Host, "web").unwrap();
     let jump = data.named(Kind::Host, "gateway").unwrap();
-    let (mut store, mut data) = Store::open(dir).unwrap();
     let h = &data.hosts[&web];
     assert_eq!(h.tags, ["api", "live"]);
     assert_eq!(h.port, Some(2222));
@@ -75,9 +122,6 @@ fn preview_is_read_only_and_repeating_an_import_preserves_local_edits_and_delete
     data.remove(Kind::Credential, id).unwrap();
     store.save(&mut data, None, &vault).unwrap();
     let (_, mut data) = Store::open(dir).unwrap();
-    let p = preview(SOURCE, &data, None).unwrap();
-    assert_eq!(p.skipped, 5);
-    assert!(p.candidate.is_none());
     assert_eq!(data.connect(web).jump, "edge");
     assert_eq!(data.path(data.hosts[&web].profile.group), "East");
     assert_eq!(data.hosts[&jump].name, "edge");
@@ -86,46 +130,88 @@ fn preview_is_read_only_and_repeating_an_import_preserves_local_edits_and_delete
 }
 
 #[test]
-fn a_conflict_or_bad_link_never_yields_a_partial_plan() {
-    let mut base = Catalog::default();
-    let id = base.allocate();
-    base.put_host(
-        id,
-        Host {
-            name: "WEB".into(),
-            addr: "localhost".into(),
-            ..Default::default()
-        },
-    );
-    let conflict = preview(SOURCE, &base, None).unwrap();
-    assert!(conflict.candidate.is_none());
-    assert_eq!(conflict.conflicts, ["web"]);
-    for (old, new) in [
-        (r#""version":1"#, r#""version":2"#),
-        (r#""parent_id":"p""#, r#""parent_id":"bad""#),
-        (r#""parent_id":"p""#, r#""parent_id":"b""#),
-        (r#""credential_id":"c""#, r#""credential_id":"lost""#),
-        ("2222", "70000"),
-        ("password", "unsupported"),
-        (r#""proxy_jump":"gateway""#, r#""proxy_jump":"web""#),
-    ] {
-        let text = String::from_utf8_lossy(SOURCE).replace(old, new);
-        assert!(
-            preview(text.as_bytes(), &Catalog::default(), None).is_err(),
-            "{new}"
-        );
+fn a_bad_record_or_link_never_reaches_the_saved_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, _) = Store::open(dir.path()).unwrap();
+    let vault = Keychain::default();
+    let mut good = sample();
+    store.save(&mut good, None, &vault).unwrap();
+    let web = good.named(Kind::Host, "web").unwrap();
+    let east = good.named(Kind::Group, "East").unwrap();
+    let outer = good.named(Kind::Group, "Production").unwrap();
+    let team = good.named(Kind::Credential, "Team").unwrap();
+    type Change<'a> = &'a dyn Fn(&mut Catalog);
+    let host =
+        |change: fn(&mut Host)| move |c: &mut Catalog| change(c.hosts.get_mut(&web).unwrap());
+    let changes: [(&str, Change); 10] = [
+        ("a name in use", &host(|h| h.name = "GATEWAY".into())),
+        ("a padded name", &host(|h| h.name = " web".into())),
+        ("no address", &host(|h| h.addr.clear())),
+        ("port zero", &host(|h| h.port = Some(0))),
+        ("a missing group", &host(|h| h.profile.group = Some(99))),
+        (
+            "a missing login",
+            &host(|h| h.profile.credential = Some(99)),
+        ),
+        ("a jump to itself", &host(|h| h.profile.jump = "web".into())),
+        (
+            "key contents",
+            &host(|h| h.profile.key = "-----BEGIN PRIVATE KEY-----".into()),
+        ),
+        ("a parent loop", &|c| {
+            c.groups.get_mut(&outer).unwrap().profile.group = Some(east)
+        }),
+        ("a password with no keychain item", &|c| {
+            c.credentials.get_mut(&team).unwrap().secret = None
+        }),
+    ];
+    for (name, change) in changes {
+        let mut bad = good.clone();
+        change(&mut bad);
+        assert!(store.save(&mut bad, None, &vault).is_err(), "{name}");
+        assert!(Store::open(dir.path()).unwrap().1 == good, "{name}");
     }
+}
+
+// Earlier builds could import the terminal client's database. They recorded
+// where each entry came from, and a password stayed in that client's item.
+#[test]
+fn a_catalog_that_was_imported_by_an_earlier_build_still_opens_and_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Keychain::default();
+    let (mut store, _) = Store::open(dir.path()).unwrap();
+    store.save(&mut sample(), None, &vault).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("catalog.sqlite3")).unwrap();
+    db.execute_batch(
+        r#"CREATE TABLE imported (source TEXT PRIMARY KEY, local INTEGER UNIQUE NOT NULL) STRICT;
+           INSERT INTO imported VALUES('credential:x1',0),('host:h1',3);
+           UPDATE records SET data=json_set(data,'$.secret',json('{"Legacy":"x1"}'))
+           WHERE kind='credential';"#,
+    )
+    .unwrap();
+    let (mut store, mut data) = Store::open(dir.path()).unwrap();
+    let web = data.named(Kind::Host, "web").unwrap();
+    let login = data.resolve(&data.hosts[&web].profile).secret;
+    assert_eq!(login, Some(Reference::Legacy("x1".into())));
+    data.hosts.get_mut(&web).unwrap().addr = "10.0.1.2".into();
+    store.save(&mut data, None, &vault).unwrap();
+    assert!(Store::open(dir.path()).unwrap().1 == data);
+    // The build that wrote the ledger cannot open a catalog without it.
+    let kept: i64 = db
+        .query_row("SELECT count(*) FROM imported", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 2);
 }
 
 #[test]
 fn a_failed_save_or_stale_window_cannot_publish_partial_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut store, empty) = Store::open(dir.path()).unwrap();
+    let (mut store, _) = Store::open(dir.path()).unwrap();
     let (mut stale, mut old) = Store::open(dir.path()).unwrap();
     let path = dir.path().join("catalog.sqlite3");
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER interrupt BEFORE INSERT ON records WHEN new.kind='credential' BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
-    let mut data = preview(SOURCE, &empty, None).unwrap().candidate.unwrap();
+    let mut data = sample();
     let vault = Keychain::default();
     assert!(store.save(&mut data, None, &vault).is_err());
     assert!(Store::open(dir.path()).unwrap().1.hosts.is_empty());
@@ -153,14 +239,16 @@ fn unreadable_databases_are_not_replaced_with_a_fresh_catalog() {
 }
 
 #[test]
-fn rotating_and_deleting_desktop_passwords_leaves_the_cli_keychain_untouched() {
+fn replacing_and_deleting_passwords_leaves_an_imported_one_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut db, base) = Store::open(dir.path()).unwrap();
+    let (mut db, _) = Store::open(dir.path()).unwrap();
     let vault = Keychain::default();
-    let mut data = preview(SOURCE, &base, None).unwrap().candidate.unwrap();
+    let imported = HashMap::from([("c".to_owned(), "not ours".to_owned())]);
+    vault.items.borrow_mut().clone_from(&imported);
+    let mut data = sample();
     let id = data.named(Kind::Credential, "Team").unwrap();
     db.save(&mut data, None, &vault).unwrap();
-    assert!(vault.items.borrow().is_empty());
+    assert_eq!(*vault.items.borrow(), imported);
     vault.locked.set(true);
     let mut change = data.clone();
     assert!(
@@ -189,132 +277,14 @@ fn rotating_and_deleting_desktop_passwords_leaves_the_cli_keychain_untouched() {
     assert!(!String::from_utf8_lossy(&fs::read(file).unwrap()).contains("unique-test-credential"));
     db.save(&mut data, Some((id, "another")), &vault).unwrap();
     assert_ne!(data.credentials[&id].secret, initial);
-    assert_eq!(vault.items.borrow().len(), 1);
+    assert_eq!(vault.items.borrow().len(), 2);
     data.remove(Kind::Credential, id).unwrap();
     vault.locked.set(true);
     assert_eq!(db.save(&mut data, None, &vault).unwrap(), Some("locked"));
     assert!(Store::open(dir.path()).unwrap().1.credentials.is_empty());
     vault.locked.set(false);
     db.save(&mut data, None, &vault).unwrap();
-    assert!(vault.items.borrow().is_empty());
-}
-
-#[test]
-#[ignore = "requires the Go toolchain"]
-fn the_go_writer_migrates_to_sqlite_without_touching_the_original_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let helper = dir
-        .path()
-        .join(format!("reader{}", std::env::consts::EXE_SUFFIX));
-    let path = dir.path().join("omassh.db");
-    for args in [
-        vec![
-            "build",
-            "-mod=readonly",
-            "-o",
-            helper.to_str().unwrap(),
-            "./hack/desktop-import",
-        ],
-        vec![
-            "run",
-            "-mod=readonly",
-            "./hack/desktop-import/testdata/fixture.go",
-            path.to_str().unwrap(),
-        ],
-    ] {
-        assert!(
-            Command::new("go")
-                .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
-    let original = fs::read(&path).unwrap();
-    let (mut db, base) = Store::open(dir.path()).unwrap();
-    let plan = migration::read(&helper, &path, &base, Some(dir.path())).unwrap();
-    assert_eq!(plan.additions, [5, 3, 3]);
-    assert_eq!(plan.tunnels, 3);
-    assert_eq!(plan.remaining, 1);
-    assert_eq!(plan.missing, ["~/.ssh/omassh_fixture_key"]);
-    let mut data = plan.candidate.unwrap();
-    db.save(&mut data, None, &Keychain::default()).unwrap();
-    let (_, data) = Store::open(dir.path()).unwrap();
-    assert_eq!(data.tunnels.len(), 3);
-    let specs: Vec<_> = data
-        .tunnels
-        .values()
-        .map(|rule| rule.spec().unwrap())
-        .collect();
-    assert!(specs.contains(&"127.0.0.1:15432:db.internal:5432".to_owned()));
-    assert!(specs.contains(&"127.0.0.1:8000:[::1]:8080".to_owned()));
-    assert!(specs.contains(&"[::1]:1080".to_owned()));
-    let mut edited = data.clone();
-    let tunnel = *edited.tunnels.keys().next().unwrap();
-    let parent = edited.tunnels[&tunnel].host;
-    assert!(edited.remove(Kind::Host, parent).is_err());
-    edited.remove(Kind::Tunnel, tunnel).unwrap();
-    let again = migration::read(&helper, &path, &edited, Some(dir.path())).unwrap();
-    assert_eq!(again.tunnels, 0);
-    assert!(again.candidate.is_none());
-    let host = &data.hosts[&data.named(Kind::Host, "web-01").unwrap()];
-    let r = data.resolve(&host.profile);
-    assert_eq!(r.user.text, "deploy");
-    assert_eq!(r.key.text, "~/.ssh/omassh_fixture_key");
-    assert_eq!(r.jump.text, "edge-01");
-    assert_eq!(data.path(host.profile.group), "Production / US East");
-    assert_eq!(
-        data.connect(data.named(Kind::Host, "db-01").unwrap()).user,
-        "postgres"
-    );
-    assert_eq!(original, fs::read(&path).unwrap());
-    let bytes = fs::read(dir.path().join("catalog.sqlite3")).unwrap();
-    assert!(!String::from_utf8_lossy(&bytes).contains("private snippet body"));
-    let include = |current: &Catalog| {
-        migration::read_with_snippets(&helper, &path, current, Some(dir.path()), true).unwrap()
-    };
-    let selected = include(&data);
-    assert_eq!(selected.snippets, 1);
-    assert_eq!(selected.remaining, 0);
-    let mut added = selected.candidate.unwrap();
-    db.save(&mut added, None, &Keychain::default()).unwrap();
-    let (mut db, mut loaded) = Store::open(dir.path()).unwrap();
-    assert_eq!(
-        loaded.snippets.values().next().unwrap().script,
-        "private snippet body"
-    );
-    assert!(include(&loaded).candidate.is_none());
-    loaded.snippets.clear();
-    db.save(&mut loaded, None, &Keychain::default()).unwrap();
-    assert!(
-        include(&Store::open(dir.path()).unwrap().1)
-            .candidate
-            .is_none()
-    );
-    assert_eq!(original, fs::read(path).unwrap());
-}
-
-#[test]
-fn importing_tunnels_into_an_existing_catalog_links_by_cli_id() {
-    let original = preview(SOURCE, &Catalog::default(), None)
-        .unwrap()
-        .candidate
-        .unwrap();
-    let mut input: serde_json::Value = serde_json::from_slice(SOURCE).unwrap();
-    input["forwards"] = 3.into();
-    input["tunnels"] = serde_json::json!([
-        {"id":"one","host_id":"a","kind":"dynamic","listen_port":1080},
-        {"id":"two","host_id":"a","kind":"other","listen_port":9000},
-        {"id":"three","host_id":"missing","kind":"dynamic","listen_port":8080},
-    ]);
-    let result = preview(&serde_json::to_vec(&input).unwrap(), &original, None).unwrap();
-    assert_eq!(result.tunnels, 1);
-    assert_eq!(result.remaining, 5);
-    let data = result.candidate.unwrap();
-    let rule = data.tunnels.values().next().unwrap();
-    assert_eq!(rule.host, original.named(Kind::Host, "web").unwrap());
-    assert_eq!(rule.listen_text(), "127.0.0.1:1080");
+    assert_eq!(*vault.items.borrow(), imported);
 }
 
 #[test]
@@ -327,10 +297,7 @@ fn only_catalogs_with_tunnel_records_require_a_v2_reader() {
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap()
     };
-    let mut data = preview(SOURCE, &Catalog::default(), None)
-        .unwrap()
-        .candidate
-        .unwrap();
+    let mut data = sample();
     let vault = Keychain::default();
     store.save(&mut data, None, &vault).unwrap();
     assert_eq!(version(), 1);

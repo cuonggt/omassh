@@ -673,44 +673,24 @@ fn choosing_an_ssh_destination_always_reviews_before_starting_a_process(cx: &mut
 
 #[cfg(unix)]
 #[gpui::test]
-#[ignore = "requires Go, OpenSSH, a local PTY and loopback"]
+#[ignore = "requires OpenSSH, a local PTY and loopback"]
 fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut TestAppContext) {
     use crate::catalog::{Host, Profile};
-    use std::{
-        io::{BufRead, BufReader},
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
+    use omassh_loopback::{Login, Server};
+    use std::time::{Duration, Instant};
     let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let server = dir.path().join("server");
-    let status = Command::new("go")
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .args(["build", "-mod=readonly", "-o"])
-        .arg(&server)
-        .arg("./hack/desktop-loopback")
-        .status()
-        .unwrap();
-    assert!(status.success());
     let scratch = dir.path().join("home");
     std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
         .create(&scratch)
         .unwrap();
-    let mut server = Command::new(server)
-        .arg("--jump")
-        .current_dir(&scratch)
-        .env("PWD", &scratch)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(server.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let port = line.trim().parse().expect("fixture published its port");
+    let server = Server::start(&scratch, Login::Key);
+    let port = server.port;
     cx.executor().allow_parking();
     cx.update(omassh_terminal::bind_keys);
     let (shell, cx) = cx.add_window_view(Shell::new);
+    // Behind other windows, even the open session turns unread when the
+    // remote prompt arrives late.
+    cx.update(|window, _| window.activate_window());
     let report = crate::openssh::isolated_report();
     assert_eq!(
         report.client.as_ref().unwrap().executable,
@@ -960,8 +940,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(15));
     }
-    drop(server.stdin.take());
-    assert!(server.wait().unwrap().success());
+    server.stop();
 }
 
 #[gpui::test]
@@ -1043,54 +1022,6 @@ fn failed_persistence_keeps_the_draft_and_its_new_group_out_of_the_sidebar(
         assert_eq!(e.text(Field::Group), "lab");
         assert!(s.ws.catalog.groups.is_empty() && s.ws.catalog.hosts.is_empty());
     });
-}
-
-#[gpui::test]
-fn migration_waits_for_explicit_confirmation_and_never_opens_a_session(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_owned();
-    let (shell, cx) = cx.add_window_view(move |window, cx| {
-        let mut s = Shell::new(window, cx);
-        (s.database, s.ws) = crate::library::Database::open(Some(&path));
-        s
-    });
-    cx.simulate_resize(gpui::size(px(740.), px(470.)));
-    let review = |cx: &mut VisualTestContext| {
-        click(cx, "Import Omassh database");
-        cx.run_until_parked();
-        cx.update(|_,cx|shell.update(cx,|s,cx|{
-            assert_eq!(s.overlay,Some(Overlay::Import));
-            s.import=Default::default();
-            s.import.preview=Some(omassh_core::migration::preview(br#"{"version":1,"hosts":[{"id":"a","addr":"host","name":"first"}],"groups":[],"credentials":[],"snippets":0,"history":0,"forwards":0}"#,&s.ws.catalog,None).unwrap());
-            cx.notify();
-        }));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("Import entries").is_some());
-    };
-    review(cx);
-    cx.simulate_keystrokes("enter escape");
-    assert!(
-        omassh_core::store::Store::open(dir.path())
-            .unwrap()
-            .1
-            .hosts
-            .is_empty()
-    );
-    review(cx);
-    keys(cx, "cmd-enter", "ctrl-enter");
-    cx.run_until_parked();
-    shell.read_with(cx, |s, _| {
-        assert!(s.overlay.is_none() && s.ws.sessions.is_empty());
-        assert_eq!(s.ws.catalog.hosts.len(), 1);
-    });
-    assert_eq!(
-        omassh_core::store::Store::open(dir.path())
-            .unwrap()
-            .1
-            .hosts
-            .len(),
-        1
-    );
 }
 
 #[test]

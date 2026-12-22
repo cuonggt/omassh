@@ -100,7 +100,7 @@ impl Shell {
                     let mut next = data.clone();
                     match next.remove(e.kind, id) {
                         Ok(()) => {
-                            return self.persist(next, Some(id), cx);
+                            return self.persist(next, id, cx);
                         }
                         Err(reason) => e.blocked = Some(reason),
                     }
@@ -108,7 +108,7 @@ impl Shell {
             }
             Save => match e.candidate(data) {
                 Ok((next, id)) => {
-                    return self.persist(next, Some(id), cx);
+                    return self.persist(next, id, cx);
                 }
                 Err(errors) => {
                     let field = e.fields().find(|f| errors.contains_key(f)).unwrap();
@@ -838,9 +838,7 @@ impl Shell {
             let hint = match e.method {
                 Method::Key => "Enter a file path. OpenSSH reads the key when you connect.",
                 Method::Agent => self.agent_hint(),
-                Method::Password => {
-                    "Stored in the system keychain. Replacing an imported password leaves the CLI login unchanged."
-                }
+                Method::Password => "Stored in the system keychain.",
             };
             details = details
                 .child(heading("CREDENTIAL"))

@@ -4,4 +4,4 @@
 # word twice, once wrong. With it, the front page starts at the README, and
 # each page in docs/ is headed by a link back to it.
 title: Omassh
-description: A keyboard-driven SSH client for the terminal, on top of real OpenSSH
+description: A native desktop workspace for SSH, on top of real OpenSSH

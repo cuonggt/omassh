@@ -1089,12 +1089,6 @@ impl Shell {
                 .items_center()
                 .child(frame.child(self.clear_history_dialog(cx)));
         }
-        if overlay == Overlay::Import {
-            return base
-                .pt_0()
-                .items_center()
-                .child(frame.child(self.import_dialog(cx)));
-        }
         if overlay == Overlay::Diagnostics {
             return base
                 .pt_0()

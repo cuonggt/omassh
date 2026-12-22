@@ -63,7 +63,6 @@ enum Overlay {
     Review(Id, Option<Axis>),
     Disconnect(Id),
     Settings,
-    Import,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
@@ -85,9 +84,6 @@ enum Cmd {
     SaveName(Id),
     SavedLogin,
     CopyPublicKey,
-    ChooseDatabase,
-    ApplyImport,
-    IncludeSnippets,
     Snip(snippets::Action),
     Dismiss,
     ToggleGroup(Id),
@@ -147,7 +143,6 @@ struct Shell {
     resume: Option<resume::WorkspaceFile>,
     resume_warning: Option<&'static str>,
     ending: std::collections::HashSet<Id>,
-    import: library::Import,
     terminals: HashMap<Id, Entity<omassh_terminal::TerminalView>>,
     #[cfg(test)]
     test_config: Option<PathBuf>,
@@ -197,7 +192,6 @@ impl Shell {
             resume: None,
             resume_warning: None,
             ending: Default::default(),
-            import: Default::default(),
             history: vec![],
             tunnels: Default::default(),
             files: None,
@@ -323,9 +317,6 @@ impl Shell {
         if let Snip(action) = cmd {
             return self.snippet_action(action, cx);
         }
-        if cmd == IncludeSnippets {
-            return self.toggle_script_import(cx);
-        }
         if self.overlay == Some(Overlay::Snippets) && cmd == Dismiss {
             return self.snippet_action(snippets::Action::Back, cx);
         }
@@ -383,15 +374,6 @@ impl Shell {
         if cmd == SavedLogin {
             return self.saved_login(cx);
         }
-        if cmd == ChooseDatabase {
-            return self.choose_database(cx);
-        }
-        if cmd == ApplyImport {
-            return self.apply_import(cx);
-        }
-        if self.overlay == Some(Overlay::Import) {
-            self.import = Default::default();
-        }
         if let Form(action) = cmd {
             self.form_action(action, cx);
             return;
@@ -420,10 +402,9 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            Pref(_) | Space(_) | ActivityAction(_) | Snip(_) | IncludeSnippets | File(_)
-            | SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey
-            | External | Probe | SavedLogin | ChooseDatabase | ApplyImport | Step(_)
-            | SaveName(_) => {
+            Pref(_) | Space(_) | ActivityAction(_) | Snip(_) | File(_) | SelectTunnel(_)
+            | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey | External
+            | Probe | SavedLogin | Step(_) | SaveName(_) => {
                 unreachable!()
             }
             EraseHistory => self.erase_history(previous),
@@ -455,11 +436,8 @@ impl Shell {
                 {
                     return;
                 }
-                if matches!(o, Overlay::Diagnostics | Overlay::Import) {
+                if o == Overlay::Diagnostics {
                     self.return_to = previous.filter(|p| *p == Overlay::Settings);
-                }
-                if o == Overlay::Import {
-                    self.preview_import(library::legacy_path(), cx);
                 }
                 match o {
                     Overlay::Settings => self.reset_preferences_page(preferences::Page::Look),
@@ -485,10 +463,7 @@ impl Shell {
                 self.overlay = Some(Overlay::Tunnels)
             }
             Dismiss => {
-                if matches!(
-                    previous,
-                    Some(Overlay::Editor | Overlay::Diagnostics | Overlay::Import)
-                ) {
+                if matches!(previous, Some(Overlay::Editor | Overlay::Diagnostics)) {
                     self.overlay = self.return_to.take();
                     self.picker.scroll_to_item(0);
                 }
@@ -634,7 +609,6 @@ impl Shell {
         let data = &self.ws.catalog;
         if data.hosts.is_empty() && matches!(self.overlay, Some(Hosts | New | SshHosts)) {
             add("New host", "", I::Plus, Edit(Kind::Host, None));
-            add("Import Omassh database", "", I::Layers, Show(Import));
         } else if self.overlay == Some(Credentials) {
             for (&id, cred) in &data.credentials {
                 add(
@@ -788,7 +762,6 @@ impl Shell {
                     I::History,
                     Show(History),
                 );
-                add("Import Omassh database", "", I::Layers, Show(Import));
             }
             add(
                 "Choose theme",
@@ -1043,7 +1016,6 @@ fn main() {
                 .update(cx, |s, _, cx| {
                     s.path = None;
                     match std::env::var("OMASSH_SCENE").as_deref() {
-                        Ok("import") => s.dispatch(Cmd::Show(Overlay::Import), cx),
                         Ok("review") => s.dispatch(Cmd::Show(Overlay::Review(0, None)), cx),
                         Ok("diagnostics") => s.dispatch(Cmd::Show(Overlay::Diagnostics), cx),
                         Ok("host") => s.dispatch(Cmd::Edit(Kind::Host, Some(0)), cx),
@@ -1085,15 +1057,12 @@ fn main() {
                 .unwrap();
             cx.spawn(async move |cx| {
                 // An unfocused launch can have a stale first frame. Wait for
-                // both local probes, then draw the final report explicitly.
+                // the OpenSSH check, then draw the final report explicitly.
                 for _ in 0..140 {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(50))
                         .await;
-                    if _handle
-                        .read_with(cx, |s, _| s.ssh.is_some() && s.import.task.is_none())
-                        .unwrap()
-                    {
+                    if _handle.read_with(cx, |s, _| s.ssh.is_some()).unwrap() {
                         break;
                     }
                 }

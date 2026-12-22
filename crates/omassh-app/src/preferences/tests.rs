@@ -40,10 +40,8 @@ fn palette_roundtrip_preserves_panel_and_terminal_colors_and_never_replaces_a_co
 
 #[test]
 fn omarchy_reads_named_and_numbered_colors_with_role_fallbacks() {
-    let p = Palette::omarchy(include_bytes!(
-        "../../../../internal/ui/theme/testdata/tokyo-night-colors.toml"
-    ))
-    .unwrap();
+    // Omarchy's own file, as it ships.
+    let p = Palette::omarchy(include_bytes!("testdata/tokyo-night-colors.toml")).unwrap();
     assert_eq!(p.ansi[2], 0x9ece6a);
     assert_eq!(p.ansi[13], 0xbb9af7);
     assert_eq!(p.cursor, 0xc0caf5);

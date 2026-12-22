@@ -384,10 +384,7 @@ impl Shell {
                             cx,
                         )));
                 } else {
-                    foot = foot.child(caption(
-                        "You can also import saved CLI snippets from Settings.",
-                        c,
-                    ))
+                    foot = foot.hidden();
                 }
                 self.snippet_list(cx)
             }

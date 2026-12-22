@@ -1,12 +1,12 @@
 #![cfg(unix)]
 // No external endpoints, user SSH config, SSH agent or keychain.
+use omassh_loopback::{Login, Server, free_port};
 use omassh_terminal::holder::{Endpoint, Failure, TunnelState};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
+    io::{Read, Write},
+    net::TcpStream,
     os::unix::fs::DirBuilderExt,
     path::Path,
-    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -61,37 +61,13 @@ fn banner(port: u16, socks: Option<u16>) {
 }
 
 #[test]
-#[ignore = "requires Go, OpenSSH and loopback sockets"]
+#[ignore = "requires OpenSSH and loopback sockets"]
 fn held_forwards_deliver_traffic_persist_failures_and_release_ports() {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
-    let path = tmp.path().join("server");
-    assert!(
-        Command::new("go")
-            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-            .args(["build", "-mod=readonly", "-o"])
-            .arg(&path)
-            .arg("./hack/desktop-loopback")
-            .status()
-            .unwrap()
-            .success()
-    );
     let dir = tmp.path().join("profile");
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    let mut server = Command::new(path)
-        .arg("--tunnels")
-        .current_dir(&dir)
-        .env("PWD", &dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let port: u16 = BufReader::new(server.stdout.take().unwrap())
-        .lines()
-        .next()
-        .unwrap()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let server = Server::start(&dir, Login::Key);
+    let port = server.port;
     let launch = |flag: &str, bind: u16, user: &str| {
         let spec = if flag == "-D" {
             format!("127.0.0.1:{bind}")
@@ -101,6 +77,8 @@ fn held_forwards_deliver_traffic_persist_failures_and_release_ports() {
         let args = [
             "-F",
             dir.join("ssh_config").to_str().unwrap(),
+            "-i",
+            dir.join("test-key").to_str().unwrap(),
             "-T",
             "-N",
             "-v",
@@ -136,15 +114,8 @@ fn held_forwards_deliver_traffic_persist_failures_and_release_ports() {
             .unwrap();
         Guard(&dir, endpoint)
     };
-    let free = || {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    };
     for flag in ["-L", "-R", "-D"] {
-        let bind = free();
+        let bind = free_port();
         let tunnel = launch(flag, bind, "tester");
         tunnel.wait(TunnelState::Running);
         let token = serde_json::to_vec(&tunnel.1).unwrap();
@@ -165,15 +136,14 @@ fn held_forwards_deliver_traffic_persist_failures_and_release_ports() {
     for (flag, bind, user, reason) in [
         ("-L", port, "tester", Failure::Port),
         ("-R", port, "tester", Failure::Remote),
-        ("-D", free(), "other", Failure::Login),
+        ("-D", free_port(), "other", Failure::Login),
     ] {
         let tunnel = launch(flag, bind, user);
         tunnel.wait(TunnelState::Failed(reason));
         assert_eq!(tunnel.1.tunnel_state(&dir), TunnelState::Failed(reason));
     }
-    let tunnel = launch("-L", free(), "tester");
+    let tunnel = launch("-L", free_port(), "tester");
     tunnel.wait(TunnelState::Running);
-    drop(server.stdin.take());
-    server.wait().unwrap();
+    server.stop();
     tunnel.wait(TunnelState::Failed(Failure::Disconnected));
 }

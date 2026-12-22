@@ -24,7 +24,6 @@ const BUSY: &str = "The host database is busy. Try again in a moment.";
 const SCHEMA: &str = "
     CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), revision TEXT NOT NULL, next_id INTEGER NOT NULL) STRICT;
     CREATE TABLE records (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data))) STRICT;
-    CREATE TABLE imported (source TEXT PRIMARY KEY, local INTEGER UNIQUE NOT NULL) STRICT;
     CREATE TABLE retired (account TEXT PRIMARY KEY) STRICT;
     PRAGMA user_version=1;
 ";
@@ -107,13 +106,6 @@ fn load(db: &Connection) -> Result<(String, Catalog)> {
             _ => return Err(BROKEN),
         }
     }
-    data.imported = db
-        .prepare("SELECT source,local FROM imported")
-        .map_err(|_| BROKEN)?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(|_| BROKEN)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(|_| BROKEN)?;
     data.validate()?;
     Ok((revision, data))
 }
@@ -132,11 +124,11 @@ impl Catalog {
                 return Err("Check for invalid names or identifiers in the database.");
             }
             if !names.insert((kind.label(), name.to_lowercase())) {
-                return Err("Rename duplicate entries before importing.");
+                return Err("Give each host, group and credential a unique name.");
             }
             Ok(())
         };
-        if self.next >= i64::MAX as usize || self.imported.values().any(|id| *id >= self.next) {
+        if self.next >= i64::MAX as usize {
             return Err(BROKEN);
         }
         for (&id, h) in &self.hosts {
@@ -146,7 +138,7 @@ impl Catalog {
                 || h.port == Some(0)
                 || h.tags.iter().any(|t| t.contains(char::is_control))
             {
-                return Err("Check host addresses, ports and tags before importing.");
+                return Err("Check the host addresses, ports and tags.");
             }
         }
         for (&id, g) in &self.groups {
@@ -420,14 +412,6 @@ impl Store {
             .map_err(|_| WRITE)?;
             write_records!(groups, "group");
             write_records!(credentials, "credential");
-            let mut add = tx
-                .prepare("INSERT INTO imported VALUES(?1,?2)")
-                .map_err(|_| WRITE)?;
-            for (key, id) in &data.imported {
-                if !old.imported.contains_key(key) {
-                    add.execute(params![key, id]).map_err(|_| WRITE)?;
-                }
-            }
         }
         for (id, c) in &old.credentials {
             if let Some(Reference::Desktop(account)) = &c.secret
@@ -437,8 +421,8 @@ impl Store {
                     .map_err(|_| WRITE)?;
             }
         }
-        // Confirm even the import ledger and links round-trip before making
-        // the transaction visible to a second window.
+        // Confirm the records and their links round-trip before making the
+        // transaction visible to a second window.
         if load(&tx)?.1 != *data {
             return Err(WRITE);
         }

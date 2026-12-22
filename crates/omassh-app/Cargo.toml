@@ -34,3 +34,6 @@ capture = ["gpui/test-support", "gpui_platform/test-support"]
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+omassh-loopback = { path = "../omassh-loopback" }

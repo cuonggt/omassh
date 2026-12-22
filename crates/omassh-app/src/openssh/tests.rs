@@ -54,7 +54,7 @@ fn the_search_ignores_relative_and_duplicate_directories_and_puts_fallbacks_last
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+    use std::{fs, time::Instant};
 
     // Keep the runner's PATH, agent and SSH home out of every test, even
     // when the suite runs in parallel with a real desktop session.
@@ -65,10 +65,18 @@ mod unix {
             .unwrap()
     }
 
+    // A shell writes the file, never this process. Another test starting a
+    // program at that moment would pass the open file on to it, and Linux
+    // refuses to run a file that is still open for writing.
     fn tool(dir: &Path, name: &str, script: &str) {
-        let file = dir.join(name);
-        fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        let write = r#"rm -f "$0" && printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 700 "$0""#;
+        let done = std::process::Command::new("/bin/sh")
+            .args(["-c", write])
+            .arg(dir.join(name))
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(done.success());
     }
 
     fn launch(path: &[&Path]) -> Environment {

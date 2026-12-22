@@ -1,19 +1,16 @@
 # Omassh Desktop
 
 The native GPUI workspace opens your saved connections. A new installation
-starts empty. Create a host or choose **Import Omassh database** to bring
-over your CLI setup. Omassh checks the local OpenSSH client and agent at
-launch. You decide when to connect.
+starts empty, so create a host to begin. Omassh checks the local OpenSSH
+client and agent at launch. You decide when to connect.
 
 ## Run it
 
 Use stable Rust, a native development toolchain with libclang, Git, curl,
-Python 3, OpenSSH and the Go toolchain specified in `go.mod`. From the repository root on macOS or Linux, fetch
+Python 3 and OpenSSH. From the repository root on macOS or Linux, fetch
 Zig 0.16.0 and Ghostty at `291fd05` once, then run the app. The fetch script
-checks the compiler archive and keeps both dependencies under `.tools/`. Zig downloads
-build dependencies on the first build. The setup script also builds the
-read-only Go importer. Rerun it after updating the importer. The macOS
-bundle includes a signed helper and needs no Go installation to run.
+checks the compiler archive and keeps both dependencies under `.tools/`. Zig
+downloads build dependencies on the first build.
 
 ```sh
 ./hack/desktop-deps.sh
@@ -26,53 +23,19 @@ prints the path of the ad hoc signed app and leaves installation to you.
 This build has been exercised on Apple Silicon. Linux and Windows still need
 native verification.
 
-## Import your CLI database
-
-1. Choose **Import Omassh database** on the start screen, in Settings or
-   from the command palette. Omassh previews the default CLI database
-   under the system config directory, `omassh/omassh.db`. On macOS this is
-   `~/Library/Application Support/omassh/omassh.db`. Use **Choose file**
-   (Cmd/Ctrl+O) for a backup or custom `-db` file. Only select trusted files.
-2. Check the counts for new hosts, groups, credentials and tunnels. Missing key files
-   are listed and their paths are preserved. Resolve duplicate names, missing
-   references and cycles before importing. Escape cancels the preview.
-3. To copy scripts, enable **Include snippet bodies** (Cmd/Ctrl+I).
-   The default preview only counts snippets. Enabling the option reads the
-   scripts and updates the counts. Changing the source resets this choice.
-   Check scripts for secrets first. The desktop catalog stores them in plain text.
-4. Click **Import** or press Cmd/Ctrl+Enter. One SQLite transaction commits
-   the reviewed snapshot, including nested groups, direct overrides, tags,
-   ports, jump routes, key paths and credential assignments. No connections
-   start. Select a host to inspect it before connecting.
-
-The helper reads bbolt without upgrading it. It copies supported local,
-remote and dynamic forwarding rules as **Stopped**. If you imported hosts
-in an earlier preview, run the import again to add their rules. History,
-unsupported rules and running CLI processes stay with the CLI. You can opt
-in to snippets on a later import even if the other records are already here.
-Check for a CLI listener on the same port before starting a desktop tunnel.
-The CLI database and config stay intact. Desktop changes are local to the app.
-
-The desktop remembers imported IDs. A repeat import adds only new IDs and
-skips earlier ones, including entries you have edited or deleted locally.
-It does not synchronize edits made later in the CLI. Names must be unique
-within each type, ignoring case. A name collision with a different record
-stops the import so an existing login cannot be replaced silently.
-
-### Local data and recovery
+## Local data and recovery
 
 `catalog.sqlite3` lives next to `settings.json` in the desktop config folder.
 On macOS that is `~/Library/Application Support/omassh-desktop`. Back it up
 with the app closed. It contains connection details, tunnel rules, snippet
-bodies, key paths and references to passwords. Treat it as private. A backup does not include key files or
+bodies, key paths and references to passwords. Scripts are stored in plain
+text. Treat the file as private. A backup does not include key files or
 passwords. If the database cannot be read or belongs to a newer version,
 Omassh leaves it alone. Restore a known good copy or update the app.
 
 A failed save keeps the draft open. If another window saved first, reopen
 Omassh to load its changes. To try a scratch profile, set `OMASSH_APP_HOME`.
-It also isolates legacy discovery to `omassh.db` inside that directory.
-`OMASSH_LEGACY_DB` overrides the source path. These overrides do not create
-a separate OS keychain.
+It does not create a separate OS keychain.
 
 ## Connect with OpenSSH
 
@@ -159,7 +122,7 @@ and external handoffs. An entry records the host ID, name, destination,
 time and terminal type. An SSH prompt or failed login may follow a launch.
 Port checks, switching panes and restoring sessions add no entries.
 Deleting a host removes its launches. **Clear history** asks for confirmation
-and leaves saved hosts, active sessions, scrollback and CLI history intact.
+and leaves saved hosts, active sessions and scrollback intact.
 
 ## SSH tunnels
 
@@ -583,8 +546,9 @@ The command palette also lists each record by name. Try searching for
    value. Dim inherited text is a hint and leaves the underlying field empty.
 2. Type a new username. Its source arrow disappears while the key and jump
    host stay inherited. Clear the username to follow the group again.
-   The [inheritance rules](hosts.md#groups-and-inheritance) apply separately
-   to each setting. Only hosts have addresses and ports.
+   Each setting is looked up on its own and the nearest value wins: the host,
+   its credential, its group, the group's credential, then the parent group
+   and so on up the tree. Only hosts have addresses and ports.
 3. Save the host. The tree and search update immediately. Open a **New
    session** to try the changes. Existing and detached sessions retain their
    original connection details.
@@ -647,11 +611,9 @@ outer draft leaves that credential available.
 
 New passwords go to the system keychain. On Linux install `secret-tool`
 and unlock Secret Service. On Windows the provider is Credential Manager.
-An imported password refers to the CLI's existing `omassh` service and
-credential ID. On another computer or after losing the original item, edit
-the credential and enter the password again. A replacement goes into the
-desktop's own `omassh-desktop` service. Leave the field empty on edit to keep
-the existing item. Deleting or replacing it never removes a CLI password.
+Omassh saves them under the `omassh-desktop` service. On another computer or
+after losing the original item, edit the credential and enter the password
+again. Leave the field empty on edit to keep the existing item.
 
 For a direct password login to an already verified host, choose **Use saved
 password** (Cmd/Ctrl+Enter) in the connection review. OpenSSH needs version
@@ -675,7 +637,6 @@ the command palette for **Choose theme** or **Keyboard shortcuts**.
 The desktop profile lives under `omassh-desktop` in the operating system's
 config directory. On macOS this is below `~/Library/Application Support`.
 Set `OMASSH_APP_HOME` to isolate preferences and saved connections.
-These JSON files are separate from the Go client's YAML configuration.
 
 | File | What it controls |
 |---|---|
@@ -771,30 +732,35 @@ separate behavior. Bindings only invoke the listed app commands.
 ## Tests
 
 ```sh
-go test ./hack/desktop-import ./hack/desktop-loopback
 cargo fmt --all --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
+Every push runs these on Linux and macOS, from `.github/workflows/test.yml`.
+It ends the test command with `-- --include-ignored`, so the opt-in tests
+below run too.
+
 GPUI tests use sample data and temporary SQLite catalogs. Keychain write
-and failure tests use an in-memory provider. Run the opt-in Go round trip
-and password login tests with the repository's Go toolchain installed.
-They use temporary credentials, a private loopback server and a scratch
-database created by the real CLI writer. The password suite also launches
+and failure tests use an in-memory provider. The tests that log in for real
+are opt-in. Each starts a private SSH server on loopback, from the
+`omassh-loopback` crate, with credentials made for that run. The app itself
+never includes that server. The password suite also launches
 the real background process, drops the first view, checks output written
 while detached and compares the remote PID and a shell variable after
 reattachment. It checks explicit termination and recovery of exit status.
 The tunnel suite passes real traffic through local, remote and SOCKS5
 listeners, restores control from a saved identifier and tests port release,
 occupied ports, failed authentication and disconnection. The SFTP test
-uses the real OpenSSH client and an in-memory filesystem on the private
-Go server. It checks both directions, nested folders, merges, cancellation,
-replacement, reconnection and shutdown. The snippet suite exercises real
-SSH execution, mixed exit codes, stderr, output limits and cancellation
-with queued hosts. The interactive test also checks paste without submission
-and an Activity round trip to a detached terminal. GPUI tests cover selection
-as runs finish, pending overwrites, stale clicks and zoomed pane focus.
+uses the real OpenSSH client and the system's own `sftp-server` in a
+temporary directory. Debian and Ubuntu package that as
+`openssh-sftp-server`. The test checks both directions, nested folders,
+merges, cancellation, replacement, reconnection and shutdown. The snippet
+suite exercises real SSH execution, mixed exit codes, stderr, output limits
+and cancellation with queued hosts. The interactive test also checks paste
+without submission and an Activity round trip to a detached terminal. GPUI
+tests cover selection as runs finish, pending overwrites, stale clicks and
+zoomed pane focus.
 Spaces tests exercise keyboard navigation, moving split tabs, failed saves,
 returning to empty spaces, older layouts and invalid session placements.
 Preference tests cover live edits, invalid files, shortcut conflicts,
@@ -802,7 +768,6 @@ theme previews and Omarchy symlink swaps. The interactive SSH test also
 rebinds a function key in the middle of a pending shell command.
 
 ```sh
-cargo test --locked -p omassh-core the_go_writer -- --ignored
 cargo test --locked -p omassh-app --test password -- --ignored
 cargo test --locked -p omassh-app --test tunnels -- --ignored
 cargo test --locked -p omassh-app loopback_sftp -- --ignored
@@ -818,10 +783,9 @@ checks the loaded state, then stops the agent and checks the stale socket.
 cargo test --locked -p omassh-app a_disposable_agent -- --ignored
 ```
 
-With the repository's Go toolchain installed, exercise the whole SSH path
-through GPUI. This opt-in test starts a private loopback server, generates
-temporary keys and pins its host key. It uses a dedicated OpenSSH config
-with the agent disabled. It checks direct and single-jump reachability,
+Another opt-in test exercises the whole SSH path through GPUI. It starts the
+same private server, generates temporary keys and pins its host key. It uses
+a dedicated OpenSSH config with the agent disabled. It checks direct and single-jump reachability,
 interactive commands, a real remote PTY, resize, local find and keyboard
 navigation, detach, resume, clipboard isolation and exit. The key generation
 test uses a temporary directory and a disposable passphrase. Neither test
@@ -835,7 +799,7 @@ cargo test --locked -p omassh-app keygen_uses -- --ignored
 To capture a native frame on macOS, use a test build. The window exits
 after saving. Omit `OMASSH_SCENE` for the default session, or use
 `split`, `commands`, `settings`, `diagnostics`, `review`, `host`, `group`, `credential`, `password`,
-`suggestions` or `errors`. Use `library` and `import` with a scratch profile for the real catalog. Add `OMASSH_SMALL=1` for a 740 × 470 window.
+`suggestions` or `errors`. Use `library` with a scratch profile for the real catalog. Add `OMASSH_SMALL=1` for a 740 × 470 window.
 
 ```sh
 OMASSH_APP_HOME="$(mktemp -d)" OMASSH_SCENE=split OMASSH_CAPTURE=/tmp/omassh-split.png \
@@ -845,8 +809,8 @@ OMASSH_APP_HOME="$(mktemp -d)" OMASSH_SCENE=split OMASSH_CAPTURE=/tmp/omassh-spl
 The layout takes inspiration from [Herdr](https://herdr.dev/). The code
 keeps pane layout and session identity in `workspace.rs`, sample data and
 responses in `mock.rs` for tests and screenshots. The `omassh-core` crate owns
-the catalog, inheritance, SQLite transactions, credential references and
-migration plans. `library.rs` connects those operations to GPUI.
+the catalog, inheritance, SQLite transactions and credential references.
+`library.rs` connects those operations to GPUI.
 `form.rs` builds and validates drafts. `editor.rs` renders the editors and
 handles their commands. Input, workspace rendering and preferences live in
 `input.rs`, `ui.rs` and `theme.rs`. Local discovery lives in `openssh.rs`

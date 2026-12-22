@@ -163,35 +163,18 @@ impl Shell {
                     .child(self.tool("larger", "Larger", Icon::Plus, Cmd::Size(1), cx)),
             )
             .child(div().h(px(1.)).bg(rgb(c.line)).my_1());
-        for (name, icon_id, cmd) in [
-            (
-                "OpenSSH diagnostics",
-                Icon::Term,
-                Cmd::Show(Overlay::Diagnostics),
-            ),
-            (
-                "Import Omassh database",
-                Icon::Layers,
-                Cmd::Show(Overlay::Import),
-            ),
-        ] {
-            if cmd == Cmd::Show(Overlay::Import) && self.demo() {
-                continue;
-            }
-            right = right.child(
-                self.button(name, name, cmd, cx)
-                    .h(px(33.))
-                    .gap_2()
-                    .px_2()
-                    .child(icon(icon_id).text_color(rgb(c.muted)))
-                    .child(name)
-                    .child(spacer())
-                    .when(cmd == Cmd::Show(Overlay::Diagnostics), |v| {
-                        v.child(label(self.client_label(), c.muted))
-                    })
-                    .child(icon(Icon::Right).size(px(13.)).text_color(rgb(c.dim))),
-            );
-        }
+        let name = "OpenSSH diagnostics";
+        right = right.child(
+            self.button(name, name, Cmd::Show(Overlay::Diagnostics), cx)
+                .h(px(33.))
+                .gap_2()
+                .px_2()
+                .child(icon(Icon::Term).text_color(rgb(c.muted)))
+                .child(name)
+                .child(spacer())
+                .child(label(self.client_label(), c.muted))
+                .child(icon(Icon::Right).size(px(13.)).text_color(rgb(c.dim))),
+        );
         row().flex_1().min_h_0().child(left).child(right)
     }
 

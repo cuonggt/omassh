@@ -145,46 +145,17 @@ fn edit_review_recheck_and_delete_with_the_keyboard(cx: &mut gpui::TestAppContex
 
 #[cfg(unix)]
 #[test]
-#[ignore = "requires Go, OpenSSH and private loopback sockets"]
+#[ignore = "requires OpenSSH and private loopback sockets"]
 fn loopback_reports_per_host_exit_limits_and_cancels_the_queue() {
-    use std::{
-        fs,
-        io::{BufRead, BufReader},
-        os::unix::fs::PermissionsExt,
-        process::{Command, Stdio},
-    };
-    let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let server = temp.path().join("server");
-    assert!(
-        Command::new("go")
-            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-            .args(["build", "-mod=readonly", "-o"])
-            .arg(&server)
-            .arg("./hack/desktop-loopback")
-            .status()
-            .unwrap()
-            .success()
-    );
+    use omassh_loopback::{Login, Server};
+    use std::{fs, os::unix::fs::PermissionsExt};
     let profile = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(temp.path())
+        .tempdir_in("/tmp")
         .unwrap();
     let dir = profile.path();
-    let mut server = Command::new(server)
-        .arg("--snippets")
-        .current_dir(dir)
-        .env("PWD", dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let port = BufReader::new(server.stdout.take().unwrap())
-        .lines()
-        .next()
-        .unwrap()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let server = Server::start(dir, Login::Key);
+    let port = server.port;
     let login = |user: &str| {
         let mut catalog = Catalog::default();
         let id = catalog.allocate();
@@ -277,8 +248,7 @@ fn loopback_reports_per_host_exit_limits_and_cancels_the_queue() {
     );
     assert!(run::display(&output[1]).contains("ready"));
     assert!((4..=5).contains(&started));
-    drop(server.stdin.take());
-    server.wait().unwrap();
+    server.stop();
 }
 
 #[gpui::test]

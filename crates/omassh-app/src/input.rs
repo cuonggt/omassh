@@ -53,7 +53,6 @@ impl Shell {
             Some(
                 Overlay::Settings
                 | Overlay::Spaces(spaces::Page::Remove(_))
-                | Overlay::Import
                 | Overlay::Diagnostics
                 | Overlay::Review(..)
                 | Overlay::Recover(_)
@@ -266,18 +265,6 @@ impl Shell {
             match key {
                 "escape" => self.dispatch(Show(History), cx),
                 "enter" if m.secondary(cx) => self.dispatch(EraseHistory, cx),
-                _ => return,
-            }
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        if self.overlay == Some(Import) {
-            match key {
-                "escape" => self.dispatch(Dismiss, cx),
-                "i" if m.secondary(cx) => self.dispatch(IncludeSnippets, cx),
-                "o" if m.secondary(cx) => self.dispatch(ChooseDatabase, cx),
-                "enter" if m.secondary(cx) => self.dispatch(ApplyImport, cx),
                 _ => return,
             }
             cx.stop_propagation();

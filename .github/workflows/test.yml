@@ -1,10 +1,8 @@
-# Runs what a person used to have to remember to run.
+# Runs the checks in docs/desktop.md#tests on every push, so a break shows up
+# even when nobody remembered to run them.
 #
-# Every release before this one was cut from a suite checked by hand, on one
-# Mac, and it showed: a smoke test that passed only because a key happened to
-# sit in that Mac's ~/.ssh shipped inside v0.14.0, and was found a day later
-# only because the Linux script was run by hand. Both halves run here now, on
-# every push.
+# The first run compiles GPUI and Ghostty from scratch. Later ones start from
+# the cache it leaves behind, which it only does if it passes.
 name: test
 
 on:
@@ -19,137 +17,62 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Pinned: every release adds lints, and with -D warnings those would fail a
+  # push that changed nothing.
+  RUSTUP_TOOLCHAIN: 1.100.1
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
 jobs:
   test:
     name: test (${{ matrix.os }})
     strategy:
-      # Both platforms always run: the whole point is that they disagree, and
-      # stopping at the first failure is how the other one's news gets lost.
+      # Both always run: stopping at the first failure is how the other one's
+      # news gets lost.
       fail-fast: false
       matrix:
-        # Ubuntu is pinned rather than -latest, which moves to a new release
-        # on GitHub's schedule — Ubuntu 26 from October 2026. A new release is
-        # where the packages the keyring job installs by name, and the daemons
-        # behind them, change under a suite that was green the day before, so
-        # moving on is a commit of its own rather than something that happens.
-        os: [ubuntu-24.04, macos-latest]
+        # Pinned too, since -latest moves to a new SDK or new system libraries
+        # on GitHub's schedule. Windows waits for hack/desktop-deps.sh, which
+        # cannot set it up yet.
+        os: [ubuntu-24.04, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
 
-      - name: Install tmux
-        run: |
-          if command -v tmux >/dev/null; then exit 0; fi
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends tmux
-          else
-            brew install tmux
-          fi
-
-      # internal/term, internal/ui and internal/smoke skip cleanly where tmux
-      # is absent, so a runner without it goes green while covering far less.
-      # A suite that is quietly weaker than it looks is the exact thing this
-      # workflow exists to stop, so what it needs is asserted rather than
-      # hoped for.
-      - name: Check the machine has what the suite needs
-        run: |
-          for c in tmux ssh ssh-keygen; do
-            if ! command -v "$c" >/dev/null; then
-              echo "missing: $c — the suite would skip rather than fail" >&2
-              exit 1
-            fi
-          done
-          tmux -V
-
-      # gofmt and go vet are the whole of the linting here; there is no
-      # linter configuration to run.
-      - name: gofmt
-        run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "not gofmt'd:" >&2
-            echo "$unformatted" >&2
-            exit 1
-          fi
-
-      - name: go vet
-        run: go vet ./...
-
-      # -count=1 because setup-go restores the build cache, and a cached
-      # pass is not a run.
-      - name: go test
-        run: go test -count=1 ./...
-
-  race:
-    name: race
-    runs-on: ubuntu-24.04 # pinned, for the reason the test job gives
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Install tmux
-        run: |
-          if command -v tmux >/dev/null; then exit 0; fi
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends tmux
-
-      # The whole tree rather than the packages with goroutines in them. The
-      # race that was found the day this was written was in a test's own
-      # counters, in a package nobody would have thought to name.
-      - name: go test -race
-        run: go test -race -count=1 ./...
-
-  keyring:
-    name: keyring (libsecret)
-    runs-on: ubuntu-24.04 # pinned, for the reason the test job gives
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Install tmux and a keyring
+      # sftp-server is what the SFTP test talks to. The rest is for building.
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            tmux libsecret-tools gnome-keyring dbus-x11
+            libclang-dev libfontconfig-dev libxkbcommon-x11-dev \
+            openssh-sftp-server
 
-      # security(1) and secret-tool(1) are different programs with different
-      # opinions, and three bugs once lived in the one nobody here could run:
-      # it exits 1 for an item that is not there, and adds no newline of its
-      # own. A fake runner agrees with whatever it is told.
-      #
-      # The keyring has to be running before the tests start and needs a
-      # session bus to run on, so the whole dance and the tests are one step.
-      # Unlocked with an empty password, which is what a throwaway runner's
-      # keyring is worth.
-      - name: Run the keychain tests against a real keyring
-        run: |
-          eval "$(dbus-launch --sh-syntax)"
-          printf "\n" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 &
-          sleep 2
-          eval "$(printf "\n" | gnome-keyring-daemon --start --components=secrets 2>/dev/null)"
-          export GNOME_KEYRING_CONTROL
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
 
-          # Proven before the tests rather than after: without a keyring
-          # answering, every password test skips and the job goes green
-          # having checked nothing.
-          if ! printf "probe" | secret-tool store --label=probe service omassh-probe account probe 2>/dev/null; then
-            echo "the keyring is not answering; the password tests would skip" >&2
-            exit 1
-          fi
-          secret-tool clear service omassh-probe account probe
+      - uses: actions/cache@v6
+        with:
+          path: |
+            .tools
+            target
+            ~/.cache/zig
+            ~/.cargo/registry
+          key: ${{ matrix.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'hack/desktop-deps.sh') }}
+          restore-keys: ${{ matrix.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
 
-          # Opt-in everywhere else because they write into the keyring of
-          # whoever runs them. Here the keyring is the runner.
-          export OMASSH_KEYCHAIN_TEST=1
-          go test -count=1 ./internal/secret ./internal/smoke
+      - name: Fetch Zig and Ghostty
+        run: ./hack/desktop-deps.sh
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      # The tests that log in for real are #[ignore]d. Without --include-ignored
+      # they are skipped, and the run goes green having connected nowhere.
+      - name: cargo test
+        run: cargo test --workspace --locked --no-fail-fast -- --include-ignored

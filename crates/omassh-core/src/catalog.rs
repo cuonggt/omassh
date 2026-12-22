@@ -118,9 +118,6 @@ impl Snippet {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Catalog {
-    // Retain the original IDs even after deletion. Importing the same database
-    // again must never resurrect an entry the user removed on the desktop.
-    pub(crate) imported: BTreeMap<String, Id>,
     pub hosts: BTreeMap<Id, Host>,
     pub snippets: BTreeMap<Id, Snippet>,
     pub tunnels: BTreeMap<Id, crate::tunnel::Tunnel>,

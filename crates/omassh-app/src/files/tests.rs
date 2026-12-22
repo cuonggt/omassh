@@ -68,48 +68,21 @@ fn event(w: &super::worker::Worker) -> Event {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "requires Go, OpenSSH and private loopback sockets"]
+#[ignore = "requires OpenSSH and private loopback sockets"]
 fn loopback_sftp_transfers_and_recovers() {
     use super::{transfer::Cancel, worker};
-    use std::{
-        fs,
-        io::{BufRead, BufReader},
-        process::{Command, Stdio},
-    };
+    use omassh_loopback::{Login, Server};
+    use std::{fs, os::unix::fs::PermissionsExt};
     let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let server = temp.path().join("server");
-    assert!(
-        Command::new("go")
-            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-            .args(["build", "-mod=readonly", "-o"])
-            .arg(&server)
-            .arg("./hack/desktop-loopback")
-            .status()
-            .unwrap()
-            .success()
-    );
-    use std::os::unix::fs::PermissionsExt;
     let profile = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(temp.path())
         .unwrap();
     let local = tempfile::tempdir_in(temp.path()).unwrap();
     let dir = local.path();
-    let mut server = Command::new(server)
-        .arg("--sftp")
-        .current_dir(profile.path())
-        .env("PWD", profile.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let port = BufReader::new(server.stdout.take().unwrap())
-        .lines()
-        .next()
-        .unwrap()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let server = Server::start(profile.path(), Login::Key);
+    let port = server.port;
+    let remote = server.files.to_str().unwrap().to_owned();
     let mut catalog = Catalog::default();
     let id = catalog.allocate();
     catalog.put_host(
@@ -146,15 +119,15 @@ fn loopback_sftp_transfers_and_recovers() {
     };
     let w = worker::start(launch.clone()).unwrap();
     match event(&w) {
-        Event::Ready(p) => assert_eq!(p, "/"),
+        Event::Ready(p) => assert_eq!(p, remote),
         e => panic!("{e:?}"),
     }
     let root = dir.to_str().unwrap();
     let send = |from: Side, name: &str, kind, approved, cancel_after_start| {
         let (a, b) = if from == Side::Local {
-            (root, "/")
+            (root, remote.as_str())
         } else {
-            ("/", root)
+            (remote.as_str(), root)
         };
         let spec = CopySpec {
             from,
@@ -205,7 +178,7 @@ fn loopback_sftp_transfers_and_recovers() {
         Outcome::Cancelled
     );
     w.requests
-        .try_send(Request::List(download, "/".into()))
+        .try_send(Request::List(download, remote.clone()))
         .unwrap();
     let Event::Listed(_, _, Ok(list)) = event(&w) else {
         panic!("listing failed")
@@ -266,14 +239,13 @@ fn loopback_sftp_transfers_and_recovers() {
     assert!(matches!(event(&reconnect), Event::Ready(_)));
     reconnect
         .requests
-        .try_send(Request::List(download, "/".into()))
+        .try_send(Request::List(download, remote.clone()))
         .unwrap();
     let Event::Listed(_, _, Ok(restored)) = event(&reconnect) else {
         panic!("missing listing")
     };
     assert_eq!(restored.entries.len(), 2);
-    drop(server.stdin.take());
-    server.wait().unwrap();
+    server.stop();
     assert!(matches!(event(&reconnect), Event::Offline(_)));
 }
 

@@ -280,8 +280,8 @@ impl Shell {
         }
     }
 
-    pub fn snippet_published(&mut self, id: Option<Id>, cx: &mut Context<Self>) {
-        self.snippets.previous = id;
+    pub fn snippet_published(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.snippets.previous = Some(id);
         self.snippet_page(Page::Library);
         cx.notify();
     }
@@ -461,7 +461,7 @@ impl Shell {
                     self.snippets.error = Some("A snippet already has that name.");
                 } else {
                     next.snippets.insert(id, value);
-                    return self.persist(next, Some(id), cx);
+                    return self.persist(next, id, cx);
                 }
             }
             Delete(id) if page == Page::Library && data.snippets.contains_key(&id) => {
@@ -471,7 +471,7 @@ impl Shell {
             Remove(id) if page == Page::Delete(id) => {
                 let mut next = data.clone();
                 next.snippets.remove(&id);
-                return self.persist(next, Some(id), cx);
+                return self.persist(next, id, cx);
             }
             Paste(id) if page == Page::Library && data.snippets.contains_key(&id) => {
                 if let Some(session) = self.ws.active().filter(|i| {

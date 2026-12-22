@@ -21,7 +21,7 @@ case "$(uname -s)" in
   *) echo "desktop-deps.sh: no Zig build for $(uname -s)" >&2; exit 1 ;;
 esac
 
-if [ ! -x .tools/zig/zig ]; then
+if [ "$(.tools/zig/zig version 2>/dev/null)" != "$ZIG_VERSION" ]; then
   mkdir -p .tools
   set -- $(curl -fsSL https://ziglang.org/download/index.json | python3 -c '
 import json, sys
@@ -45,4 +45,3 @@ if [ "$(git -C .tools/ghostty rev-parse HEAD 2>/dev/null)" != "$GHOSTTY_COMMIT" 
   git -C .tools/ghostty checkout -q FETCH_HEAD
 fi
 echo "ghostty $(git -C .tools/ghostty rev-parse --short HEAD)"
-go build -mod=readonly -trimpath -o .tools/omassh-import ./hack/desktop-import

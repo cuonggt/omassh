@@ -1,5 +1,6 @@
-//! A password can outlive the CLI and desktop together. Never overwrite an
-//! item owned by the CLI. Every desktop replacement gets a fresh account.
+//! Every password saved here gets a fresh keychain item. A catalog that once
+//! imported the terminal client's hosts can still name an item of that client.
+//! Read those, and never overwrite or remove them.
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -71,7 +72,7 @@ pub fn read(reference: &Reference) -> Result<Secret> {
         .map_err(|_| READ)
 }
 
-// Match the CLI's Secret Service attributes, including on desktops where
+// Match the terminal client's Secret Service attributes, including where
 // libsecret isn't installed. A missing provider must never fall back to disk.
 #[cfg(target_os = "linux")]
 mod linux {
