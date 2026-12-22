@@ -45,3 +45,4 @@ if [ "$(git -C .tools/ghostty rev-parse HEAD 2>/dev/null)" != "$GHOSTTY_COMMIT" 
   git -C .tools/ghostty checkout -q FETCH_HEAD
 fi
 echo "ghostty $(git -C .tools/ghostty rev-parse --short HEAD)"
+go build -mod=readonly -trimpath -o .tools/omassh-import ./hack/desktop-import

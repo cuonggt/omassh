@@ -76,12 +76,13 @@ impl TerminalView {
     pub fn open(
         program: &Path,
         args: &[OsString],
+        password: Option<crate::askpass::Password>,
         theme: Theme,
         font_size: u8,
         cx: &mut App,
     ) -> anyhow::Result<Entity<Self>> {
         let (cols, rows) = (80, 24);
-        let (pty, mut reader) = Pty::spawn(program, args, cols, rows)?;
+        let (pty, mut reader) = Pty::spawn(program, args, password, cols, rows)?;
         let vt = Arc::new(Mutex::new(Vt::new(cols, rows, theme.clone())));
         let (ping, pinged) = async_channel::bounded::<()>(1);
         let parser = vt.clone();

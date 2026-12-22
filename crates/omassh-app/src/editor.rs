@@ -73,9 +73,7 @@ impl Shell {
                     let mut next = data.clone();
                     match next.remove(e.kind, id) {
                         Ok(()) => {
-                            self.ws.catalog = next;
-                            self.ws.collapsed.remove(&id);
-                            return self.dispatch(Cmd::Dismiss, cx);
+                            return self.persist(next, Some(id), cx);
                         }
                         Err(reason) => e.blocked = Some(reason),
                     }
@@ -83,24 +81,7 @@ impl Shell {
             }
             Save => match e.candidate(data) {
                 Ok((next, id)) => {
-                    let parent = match e.kind {
-                        Kind::Host => next.hosts[&id].profile.group,
-                        Kind::Group => next.groups[&id].profile.group,
-                        Kind::Credential => None,
-                    };
-                    for group in next.ancestors(parent) {
-                        self.ws.collapsed.remove(&group);
-                    }
-                    if let Some(parent) = &mut self.parent_editor {
-                        parent
-                            .values
-                            .insert(Field::Credential, next.credentials[&id].name.clone());
-                    }
-                    self.ws.catalog = next;
-                    if let Some(row) = self.ws.tree().iter().position(|(_, item, _)| *item == id) {
-                        self.tree_scroll.scroll_to_item(row);
-                    }
-                    return self.dispatch(Cmd::Dismiss, cx);
+                    return self.persist(next, Some(id), cx);
                 }
                 Err(errors) => {
                     let field = e.fields().find(|f| errors.contains_key(f)).unwrap();
@@ -412,9 +393,9 @@ impl Shell {
             Key => "~/.ssh/id_ed25519",
             Jump => "Direct connection",
             Password if e.existing_password(&self.ws.catalog) => {
-                "Leave blank to keep the demo login"
+                "Leave blank to keep the saved password"
             }
-            Password => "Use dummy text only",
+            Password => "Save in the system keychain",
             Method => "",
         }
         .into()
@@ -738,7 +719,7 @@ impl Shell {
                 Method::Key => "Enter a file path. OpenSSH reads the key when you connect.",
                 Method::Agent => self.agent_hint(),
                 Method::Password => {
-                    "Use dummy text here. Enter the real password only at the OpenSSH prompt."
+                    "Stored in the system keychain. Replacing an imported password leaves the CLI login unchanged."
                 }
             };
             details = details
@@ -825,14 +806,19 @@ impl Shell {
                 ));
         }
         pane = pane.child(details);
+        let (status, color) = if self.demo() {
+            ("Demo workspace", c.amber)
+        } else {
+            ("Local storage", c.green)
+        };
         if compact {
             return pane.child(
                 row()
                     .gap(px(6.))
                     .text_size(px(12.))
-                    .text_color(rgb(c.amber))
-                    .child(dot(c.amber))
-                    .child("Demo · Changes reset on quit"),
+                    .text_color(rgb(color))
+                    .child(dot(color))
+                    .child(status),
             );
         }
         pane.child(
@@ -844,13 +830,18 @@ impl Shell {
                 .child(
                     row()
                         .gap(px(6.))
-                        .child(dot(c.amber))
+                        .child(dot(color))
                         .text_size(px(12.))
-                        .text_color(rgb(c.amber))
-                        .child("Demo workspace"),
+                        .text_color(rgb(color))
+                        .child(status),
                 )
                 .child(note(
-                    "Changes apply to new sessions and reset when you quit.".into(),
+                    if self.demo() {
+                        "Demo changes reset when you quit."
+                    } else {
+                        "Changes are saved on this device and apply to new sessions."
+                    }
+                    .into(),
                 )),
         )
     }
@@ -862,7 +853,7 @@ impl Shell {
         let (name, explanation) = match e.kind {
             Kind::Host => (
                 &data.hosts[&id].name,
-                "Remove this host from the demo workspace.".to_owned(),
+                "Remove this host from this device.".to_owned(),
             ),
             Kind::Group => (
                 &data.groups[&id].name,
@@ -1039,7 +1030,15 @@ impl Shell {
                 .mr(px(5.)),
             );
         }
-        if e.errors.is_empty() {
+        if let Some(reason) = e.save_error {
+            footer = footer.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(c.amber))
+                    .child(reason),
+            );
+        } else if e.errors.is_empty() {
             footer = footer.child(key("Tab", c)).child("Next field");
             if e.focus.offers_choices() {
                 footer = footer.child(key("↓", c)).child("Suggestions");

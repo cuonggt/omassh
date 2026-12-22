@@ -1,5 +1,4 @@
-//! The diagnostics panel reports the actual launch environment even though
-//! the hosts and terminal sessions are still examples.
+//! The diagnostics panel reports the actual desktop launch environment.
 use crate::{
     Cmd, Icon, Shell,
     openssh::{self, Agent, Problem, Source},

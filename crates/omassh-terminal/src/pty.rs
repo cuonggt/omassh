@@ -9,6 +9,7 @@ use std::{
 };
 
 pub struct Pty {
+    _askpass: Option<crate::askpass::Channel>,
     master: Box<dyn MasterPty + Send>,
     child: Option<Box<dyn Child + Send + Sync>>,
     pub input: async_channel::Sender<Vec<u8>>,
@@ -18,6 +19,7 @@ impl Pty {
     pub fn spawn(
         program: &Path,
         args: &[OsString],
+        password: Option<crate::askpass::Password>,
         cols: u16,
         rows: u16,
     ) -> Result<(Self, Box<dyn Read + Send>)> {
@@ -31,7 +33,14 @@ impl Pty {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "Omassh");
-        cmd.env("SSH_ASKPASS_REQUIRE", "never");
+        let askpass = if let Some(password) = password {
+            let channel = crate::askpass::Channel::open(password)?;
+            channel.configure(&mut cmd);
+            Some(channel)
+        } else {
+            cmd.env("SSH_ASKPASS_REQUIRE", "never");
+            None
+        };
         cmd.env_remove("TMUX");
         cmd.env_remove("TMUX_PANE");
         if std::env::var_os("LANG").is_none() {
@@ -58,6 +67,7 @@ impl Pty {
         drop(pair.slave);
         Ok((
             Self {
+                _askpass: askpass,
                 master: pair.master,
                 child: Some(child),
                 input,

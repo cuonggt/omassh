@@ -1,5 +1,6 @@
 //! A GPUI pane backed by a local PTY. The caller supplies a program and a
 //! vector of arguments. No command string passes through a local shell.
+pub mod askpass;
 mod pty;
 mod sprites;
 mod view;

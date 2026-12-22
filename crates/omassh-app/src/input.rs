@@ -29,6 +29,7 @@ impl Shell {
             }
             Some(
                 Overlay::Settings
+                | Overlay::Import
                 | Overlay::Diagnostics
                 | Overlay::Review(..)
                 | Overlay::Disconnect(_),
@@ -64,6 +65,22 @@ impl Shell {
         } else {
             m.control && m.shift
         };
+        if self.saving {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if self.overlay == Some(Import) {
+            match key {
+                "escape" => self.dispatch(Dismiss, cx),
+                "o" if m.secondary(cx) => self.dispatch(ChooseDatabase, cx),
+                "enter" if m.secondary(cx) => self.dispatch(ApplyImport, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.editor.is_some() {
             if self.editor_key(e, window, cx) {
                 cx.stop_propagation();
@@ -73,6 +90,7 @@ impl Shell {
         }
         if let Some(dialog @ (Review(..) | Disconnect(_))) = self.overlay {
             match (key, dialog) {
+                ("enter", Review(..)) if m.secondary(cx) => self.dispatch(SavedLogin, cx),
                 ("enter", Review(..)) => self.dispatch(ConfirmConnect, cx),
                 ("enter", Disconnect(id)) => self.dispatch(End(id), cx),
                 ("escape", _) => self.dispatch(Dismiss, cx),
@@ -264,6 +282,9 @@ impl EntityInputHandler for Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.saving {
+            return;
+        }
         let replace = r.or(self.marked.take());
         if let Some(e) = &mut self.editor {
             if e.focus == Field::Method || e.deleting {

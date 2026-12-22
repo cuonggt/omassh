@@ -1,5 +1,7 @@
 //! Relationships use stable IDs. Only the editable jump destination can also be
 //! a literal SSH destination, so a rename has to follow those references too.
+use crate::vault::Reference;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 pub type Id = usize;
@@ -21,7 +23,8 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum Method {
     #[default]
     Key,
@@ -40,15 +43,18 @@ impl Method {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Credential {
+    pub secret: Option<Reference>,
     pub name: String,
     pub method: Method,
     pub user: String,
     pub key: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub group: Option<Id>,
     pub credential: Option<Id>,
@@ -57,13 +63,15 @@ pub struct Profile {
     pub jump: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Group {
     pub name: String,
     pub profile: Profile,
 }
 
-#[derive(Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Host {
     pub name: String,
     pub addr: String,
@@ -72,12 +80,15 @@ pub struct Host {
     pub profile: Profile,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Catalog {
+    // Retain the original IDs even after deletion. Importing the same database
+    // again must never resurrect an entry the user removed on the desktop.
+    pub(crate) imported: BTreeMap<String, Id>,
     pub hosts: BTreeMap<Id, Host>,
     pub groups: BTreeMap<Id, Group>,
     pub credentials: BTreeMap<Id, Credential>,
-    next: Id,
+    pub(crate) next: Id,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -102,6 +113,7 @@ pub struct Resolved {
     pub jump: Value,
     pub credential: Value,
     pub method: Option<Method>,
+    pub secret: Option<Reference>,
 }
 
 // New sessions take a snapshot so saving a profile never rewrites who is
@@ -173,7 +185,10 @@ impl Catalog {
             out.jump.fill(&p.jump, source);
             if let Some(c) = p.credential.and_then(|id| self.credentials.get(&id)) {
                 out.credential.fill(&c.name, source);
-                out.method.get_or_insert(c.method);
+                if out.method.is_none() {
+                    out.method = Some(c.method);
+                    out.secret = c.secret.clone();
+                }
                 out.user.fill(&c.user, Some(&c.name));
                 out.key.fill(&c.key, Some(&c.name));
             }

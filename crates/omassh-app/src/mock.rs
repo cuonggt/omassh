@@ -69,6 +69,7 @@ pub fn sample() -> Catalog {
             Credential {
                 name: name.into(),
                 method,
+                secret: None,
                 user: user.into(),
                 key: key.into(),
             },

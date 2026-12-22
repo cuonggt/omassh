@@ -11,7 +11,11 @@ use gpui::{prelude::*, *};
 use omassh_terminal::{Rgb as Color, TerminalView, Theme};
 use std::{collections::HashSet, ffi::OsString};
 
+use omassh_core::vault::{self, Reference, Secret};
+use omassh_terminal::askpass::Password;
+
 struct Plan {
+    saved: Option<Reference>,
     connection: Connection,
     auth: String,
     args: Vec<OsString>,
@@ -150,7 +154,16 @@ fn plan(data: &Catalog, id: Id) -> Result<Plan, &'static str> {
     let mut connection = data.connect(id);
     connection.user = user;
     connection.jump = jump;
+    let saved = if key.is_empty()
+        && connection.jump.is_empty()
+        && fields.method == Some(Method::Password)
+    {
+        fields.secret
+    } else {
+        None
+    };
     Ok(Plan {
+        saved,
         args,
         connection,
         auth,
@@ -207,13 +220,76 @@ impl Shell {
             .map_err(|_| "Open SSH diagnostics and check the client installation.")
     }
 
+    pub fn saved_login(&mut self, cx: &mut Context<Self>) {
+        let Some(Overlay::Review(host, axis)) = self.overlay else {
+            return;
+        };
+        let Some(reference) = plan(&self.ws.catalog, host).ok().and_then(|p| p.saved) else {
+            return;
+        };
+        if self.client().is_err() {
+            return;
+        }
+        self.saving = true;
+        let read = cx.background_spawn(async move { vault::read(&reference) });
+        cx.spawn(async move |this, cx| {
+            let result = read.await;
+            let _ = this.update(cx, |s, cx| {
+                s.saving = false;
+                match result.and_then(|value| s.connect(host, axis, Some(value), cx)) {
+                    Ok(()) => s.dispatch(Cmd::Dismiss, cx),
+                    Err(message) => {
+                        s.connect_error = Some(message);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn connect(
         &mut self,
         host: Id,
         axis: Option<Axis>,
+        secret: Option<Secret>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        let plan = plan(&self.ws.catalog, host)?;
+        let mut plan = plan(&self.ws.catalog, host)?;
+        let password = if let Some(value) = secret {
+            if plan.saved.is_none() {
+                return Err("Use the OpenSSH prompt for this host.");
+            }
+            // OpenSSH takes the first value. Restrict the saved login to one
+            // password attempt on an already verified host. A trust question,
+            // key passphrase or arbitrary keyboard-interactive challenge must
+            // never receive a saved answer.
+            plan.args.splice(
+                0..0,
+                [
+                    "-o",
+                    "PreferredAuthentications=password",
+                    "-o",
+                    "NumberOfPasswordPrompts=1",
+                    "-o",
+                    "StrictHostKeyChecking=yes",
+                    "-o",
+                    "BatchMode=no",
+                ]
+                .into_iter()
+                .map(OsString::from),
+            );
+            let address = self.ws.catalog.hosts[&host].addr.trim_matches(['[', ']']);
+            Some(Password {
+                helper: std::env::current_exe()
+                    .map_err(|_| "Cannot locate the password helper.")?,
+                login: format!("{}@{address}", plan.connection.user),
+                value,
+            })
+        } else {
+            None
+        };
         // Tests must opt in to a dedicated config with a pinned loopback key.
         #[cfg(test)]
         let plan = {
@@ -226,6 +302,7 @@ impl Shell {
         let terminal = TerminalView::open(
             self.client()?,
             &plan.args,
+            password,
             self.prefs.terminal_theme(),
             self.prefs.font,
             cx,
@@ -243,6 +320,7 @@ impl Shell {
     pub fn review(&self, host: Id, axis: Option<Axis>, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
         let details = plan(&self.ws.catalog, host);
+        let saved = details.as_ref().is_ok_and(|p| p.saved.is_some());
         let client = self.client();
         let problem = self
             .connect_error
@@ -290,6 +368,33 @@ impl Shell {
         }
         if let Ok(path) = client {
             body = body.child(field("Client", path.to_string_lossy().into_owned()));
+        }
+        if saved {
+            body = body.child(
+                self.button("saved-login", "Use saved password", Cmd::SavedLogin, cx)
+                    .h(px(34.))
+                    .px(px(9.))
+                    .gap(px(8.))
+                    .bg(rgb(c.chrome))
+                    .text_color(rgb(c.blue))
+                    .child(icon(Icon::Key))
+                    .child("Use saved password")
+                    .child(spacer())
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(c.muted))
+                            .child("Known hosts only"),
+                    )
+                    .child(key(
+                        if cfg!(target_os = "macos") {
+                            "⌘ ↵"
+                        } else {
+                            "Ctrl ↵"
+                        },
+                        c,
+                    )),
+            );
         }
         body=body.child(div().text_size(px(12.)).line_height(px(18.)).text_color(rgb(if problem.is_some(){c.amber}else{c.muted}))
             .child(problem.unwrap_or("This opens a real SSH session. Verify any new host fingerprint before accepting it. Quitting Omassh ends the session.")));

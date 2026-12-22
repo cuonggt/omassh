@@ -2,7 +2,7 @@ use super::*;
 use crate::{mock::Ink, theme::*, workspace::Layout};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-struct Tip(String, Colors);
+pub(crate) struct Tip(pub String, pub Colors);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -879,6 +879,24 @@ impl Shell {
                     .child(div().text_color(rgb(c.blue)).child(state)),
             );
         }
+        if !self.demo() {
+            list = list.child(
+                self.button(
+                    "import",
+                    "Import Omassh database",
+                    Cmd::Show(Overlay::Import),
+                    cx,
+                )
+                .px(px(10.))
+                .h(px(39.))
+                .gap(px(10.))
+                .bg(rgb(c.base))
+                .child(icon(Icon::Layers).text_color(rgb(c.muted)))
+                .child("Import Omassh database")
+                .child(spacer())
+                .child(icon(Icon::Right).size(px(13.))),
+            );
+        }
         list.child(
             self.button(
                 "ssh-info",
@@ -965,6 +983,12 @@ impl Shell {
                     .child(self.button("cancel-end","Cancel",Cmd::Dismiss,cx).px(px(10.)).h(px(30.)).child("Cancel"))
                     .child(self.button("end-now","End session",Cmd::End(id),cx).px(px(10.)).h(px(30.)).bg(rgb(c.selected)).text_color(rgb(c.amber)).child("End session")))));
         }
+        if overlay == Overlay::Import {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.import_dialog(cx)));
+        }
         if overlay == Overlay::Diagnostics {
             return base
                 .pt_0()
@@ -977,7 +1001,8 @@ impl Shell {
         let (title, action) = match overlay {
             Overlay::Commands => ("Search commands", "Run"),
             Overlay::SshHosts => ("Choose a host for SSH", "Review"),
-            Overlay::New => ("New demo session", "Open new"),
+            Overlay::New if self.demo() => ("New demo session", "Open new"),
+            Overlay::New => ("New SSH session", "Review"),
             Overlay::Credentials => ("Search credentials", "Edit"),
             _ => ("Find host, address or tag", "Open"),
         };
@@ -1187,20 +1212,7 @@ impl Render for Shell {
                     .gap_3()
                     .bg(rgb(c.base))
                     .rounded_lg()
-                    .child(icon(Icon::Term).size(px(36.)).text_color(rgb(c.blue)))
-                    .child(div().text_size(px(20.)).child("Omassh"))
-                    .child(
-                        div()
-                            .text_color(rgb(c.muted))
-                            .child("Open a host or resume a detached session."),
-                    )
-                    .child(
-                        self.button("empty", "Find host", Cmd::Show(Overlay::Hosts), cx)
-                            .px_4()
-                            .py_2()
-                            .bg(rgb(c.selected))
-                            .child("Find host"),
-                    ),
+                    .child(self.start_page(b.w, cx)),
             );
         }
         let mut footer = row()
@@ -1219,8 +1231,12 @@ impl Render for Shell {
                     div()
                         .text_color(rgb(if status == "SSH" { c.green } else { c.amber }))
                         .child(if status == "SSH" { "OpenSSH" } else { status })
-                } else {
+                } else if self.demo() {
                     div().text_color(rgb(c.amber)).child("Demo")
+                } else if matches!(self.database, library::Database::Unavailable(_)) {
+                    div().text_color(rgb(c.amber)).child("Storage unavailable")
+                } else {
+                    div().text_color(rgb(c.green)).child("Local")
                 },
             );
         if let Some(msg) = &self.warning {
@@ -1287,6 +1303,25 @@ impl Render for Shell {
             content = content.child(self.editor_modal(e, w, h, cx));
         } else if let Some(o) = self.overlay {
             content = content.child(self.modal(o, cx))
+        }
+        if self.saving {
+            content = content.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(rgba(0x06080f88))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().rounded_md().bg(rgb(c.raised)).px_4().py_2().child(
+                        if matches!(self.overlay, Some(Overlay::Review(..))) {
+                            "Checking keychain…"
+                        } else {
+                            "Saving…"
+                        },
+                    )),
+            );
         }
         content
     }

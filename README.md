@@ -1,10 +1,10 @@
 # Omassh
 
 > **Desktop preview** · Run `./hack/desktop-deps.sh` once on macOS or Linux,
-> then `cargo run --locked -p omassh-app`. The native GPUI workspace starts
-> with sample sessions. Choose **SSH** to review a destination and open a
-> [real interactive terminal](docs/desktop.md#connect-with-openssh).
-> Quitting ends live sessions and resets changes to sample data.
+> then `cargo run --locked -p omassh-app`. Save hosts, groups and credentials
+> locally, or [import your CLI database](docs/desktop.md#import-your-cli-database).
+> Choose a host to review the destination and [open an SSH session](docs/desktop.md#connect-with-openssh).
+> Quitting ends live sessions. Your saved connections remain available.
 > The Go client is documented below.
 
 A keyboard-driven SSH client for the terminal — Termius's data model, lazygit's

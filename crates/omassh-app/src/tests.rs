@@ -243,7 +243,7 @@ fn editing_a_group_updates_only_new_connections_and_escape_preserves_the_termina
 }
 
 #[gpui::test]
-fn credential_methods_change_fields_and_the_demo_keeps_only_password_bullets(
+fn credential_methods_change_fields_and_only_password_bullets_reach_the_view(
     cx: &mut TestAppContext,
 ) {
     let (shell, cx) = cx.add_window_view(Shell::new);
@@ -818,4 +818,147 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
     }
     drop(server.stdin.take());
     assert!(server.wait().unwrap().success());
+}
+
+#[gpui::test]
+fn saved_hosts_groups_and_inline_credentials_reopen_in_a_new_workspace(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        let mut s = Shell::new(window, cx);
+        (s.database, s.ws) = crate::library::Database::open(Some(&path));
+        s
+    });
+    shell.read_with(cx, |s, _| {
+        assert!(s.ws.catalog.hosts.is_empty() && s.ws.sessions.is_empty())
+    });
+    keys(cx, "cmd-n", "ctrl-shift-n");
+    cx.simulate_keystrokes("w e b tab h o s t tab 2 2 2 2 tab l a b tab a p i tab");
+    keys(cx, "cmd-n", "ctrl-n");
+    cx.simulate_keystrokes("t e a m tab right tab d e v");
+    keys(cx, "cmd-s", "ctrl-s");
+    cx.run_until_parked();
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.editor.as_ref().unwrap().text(Field::Credential), "team")
+    });
+    keys(cx, "cmd-s", "ctrl-s");
+    cx.run_until_parked();
+    let (db, ws) = crate::library::Database::open(Some(dir.path()));
+    let id = ws.catalog.named(Kind::Host, "web").unwrap();
+    assert_eq!(ws.catalog.connect(id).user, "dev");
+    assert_eq!(ws.catalog.connect(id).addr, "host:2222");
+    assert_eq!(ws.catalog.hosts[&id].tags, ["api"]);
+    assert_eq!(ws.catalog.path(ws.catalog.hosts[&id].profile.group), "lab");
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            (s.database, s.ws) = (db, ws);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "web");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Review(id, None)));
+        assert!(s.ws.sessions.is_empty());
+    });
+    cx.simulate_keystrokes("escape");
+    let row = cx.debug_bounds("web").unwrap();
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "Edit host web");
+    click(cx, "Delete");
+    click(cx, "Confirm delete");
+    cx.run_until_parked();
+    let (_, after) = omassh_core::store::Store::open(dir.path()).unwrap();
+    assert!(after.hosts.is_empty());
+    assert_eq!(after.credentials.len(), 1);
+    assert_eq!(after.groups.len(), 1);
+}
+
+#[gpui::test]
+fn failed_persistence_keeps_the_draft_and_its_new_group_out_of_the_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        let mut s = Shell::new(window, cx);
+        (s.database, s.ws) = crate::library::Database::open(Some(&path));
+        s
+    });
+    keys(cx, "cmd-n", "ctrl-shift-n");
+    cx.simulate_keystrokes("w e b tab h o s t tab tab l a b");
+    let (mut db, mut data) = omassh_core::store::Store::open(dir.path()).unwrap();
+    db.save(&mut data, None, &omassh_core::vault::System)
+        .unwrap();
+    click(cx, "Save");
+    cx.run_until_parked();
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert!(e.save_error.is_some());
+        assert_eq!(e.text(Field::Group), "lab");
+        assert!(s.ws.catalog.groups.is_empty() && s.ws.catalog.hosts.is_empty());
+    });
+}
+
+#[gpui::test]
+fn migration_waits_for_explicit_confirmation_and_never_opens_a_session(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        let mut s = Shell::new(window, cx);
+        (s.database, s.ws) = crate::library::Database::open(Some(&path));
+        s
+    });
+    cx.simulate_resize(gpui::size(px(740.), px(470.)));
+    let review = |cx: &mut VisualTestContext| {
+        click(cx, "Import Omassh database");
+        cx.run_until_parked();
+        cx.update(|_,cx|shell.update(cx,|s,cx|{
+            assert_eq!(s.overlay,Some(Overlay::Import));
+            s.import=Default::default();
+            s.import.preview=Some(omassh_core::migration::preview(br#"{"version":1,"hosts":[{"id":"a","addr":"host","name":"first"}],"groups":[],"credentials":[],"snippets":0,"history":0,"forwards":0}"#,&s.ws.catalog,None).unwrap());
+            cx.notify();
+        }));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("Import entries").is_some());
+    };
+    review(cx);
+    cx.simulate_keystrokes("enter escape");
+    assert!(
+        omassh_core::store::Store::open(dir.path())
+            .unwrap()
+            .1
+            .hosts
+            .is_empty()
+    );
+    review(cx);
+    keys(cx, "cmd-enter", "ctrl-enter");
+    cx.run_until_parked();
+    shell.read_with(cx, |s, _| {
+        assert!(s.overlay.is_none() && s.ws.sessions.is_empty());
+        assert_eq!(s.ws.catalog.hosts.len(), 1);
+    });
+    assert_eq!(
+        omassh_core::store::Store::open(dir.path())
+            .unwrap()
+            .1
+            .hosts
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn selecting_and_replacing_unicode_password_characters_never_exposes_them_in_the_form() {
+    let data = crate::catalog::Catalog::default();
+    let mut e = Editor::new(&data, Kind::Credential, None);
+    e.set_method(Method::Password);
+    e.focus_on(Field::Password);
+    e.replace(0..0, "œ🐳雪");
+    e.replace(3..6, "aé");
+    assert_eq!(e.password.as_str(), "œaé雪");
+    assert_eq!(e.text(Field::Password), "••••");
+    e.set_method(Method::Agent);
+    assert!(e.password.is_empty());
 }

@@ -12,5 +12,11 @@ ghostty-sys = { path = "../ghostty-sys" }
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 portable-pty = "0.9"
 
+tempfile = "3"
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1"
+
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }

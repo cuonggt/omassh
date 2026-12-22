@@ -1,10 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-mod catalog;
+use omassh_core::catalog;
 mod connect;
 mod diagnostics;
 mod editor;
 mod form;
 mod input;
+mod library;
 mod mock;
 mod openssh;
 mod theme;
@@ -32,12 +33,16 @@ enum Overlay {
     Review(Id, Option<Axis>),
     Disconnect(Id),
     Settings,
+    Import,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
     Show(Overlay),
     RefreshSsh,
     ConfirmConnect,
+    SavedLogin,
+    ChooseDatabase,
+    ApplyImport,
     Dismiss,
     ToggleGroup(Id),
     Edit(Kind, Option<Id>),
@@ -81,6 +86,9 @@ struct Choice {
 }
 struct Shell {
     ws: Workspace,
+    database: library::Database,
+    saving: bool,
+    import: library::Import,
     terminals: HashMap<Id, Entity<omassh_terminal::TerminalView>>,
     #[cfg(test)]
     test_config: Option<PathBuf>,
@@ -122,8 +130,12 @@ impl Shell {
                 Settings::default()
             }
         };
+        let (database, ws) = library::Database::startup();
         Self {
-            ws: Workspace::example(),
+            ws,
+            database,
+            import: Default::default(),
+            saving: false,
             terminals: HashMap::new(),
             #[cfg(test)]
             test_config: None,
@@ -162,6 +174,21 @@ impl Shell {
     }
     fn dispatch(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
         use Cmd::*;
+        if self.saving {
+            return;
+        }
+        if cmd == SavedLogin {
+            return self.saved_login(cx);
+        }
+        if cmd == ChooseDatabase {
+            return self.choose_database(cx);
+        }
+        if cmd == ApplyImport {
+            return self.apply_import(cx);
+        }
+        if self.overlay == Some(Overlay::Import) {
+            self.import = Default::default();
+        }
         if let Form(action) = cmd {
             self.form_action(action, cx);
             return;
@@ -189,9 +216,10 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
+            SavedLogin | ChooseDatabase | ApplyImport => unreachable!(),
             ConfirmConnect => {
                 if let Some(Overlay::Review(host, axis)) = previous
-                    && let Err(message) = self.connect(host, axis, cx)
+                    && let Err(message) = self.connect(host, axis, None, cx)
                 {
                     self.connect_error = Some(message);
                     self.overlay = previous;
@@ -202,14 +230,20 @@ impl Shell {
                 self.check_ssh(cx);
             }
             Show(o) => {
-                if o == Overlay::Diagnostics {
+                if matches!(o, Overlay::Diagnostics | Overlay::Import) {
                     self.return_to = previous.filter(|p| *p == Overlay::Settings);
+                }
+                if o == Overlay::Import {
+                    self.preview_import(library::legacy_path(), cx);
                 }
                 self.overlay = Some(o);
                 self.picker.scroll_to_item(0);
             }
             Dismiss => {
-                if matches!(previous, Some(Overlay::Editor | Overlay::Diagnostics)) {
+                if matches!(
+                    previous,
+                    Some(Overlay::Editor | Overlay::Diagnostics | Overlay::Import)
+                ) {
                     self.overlay = self.return_to.take();
                     self.picker.scroll_to_item(0);
                 }
@@ -225,6 +259,25 @@ impl Shell {
                 if !self.ws.collapsed.remove(&g) {
                     self.ws.collapsed.insert(g);
                 }
+            }
+            Visit(host) if !self.demo() => {
+                let existing = self
+                    .terminals
+                    .iter()
+                    .filter(|(id, t)| {
+                        self.ws.sessions[id].host == host && t.read(cx).exit.is_none()
+                    })
+                    .map(|(&id, _)| id)
+                    .max();
+                if let Some(id) = existing {
+                    self.ws.focus(id);
+                } else {
+                    self.overlay = Some(Overlay::Review(host, None));
+                }
+            }
+            Open(host) if !self.demo() => self.overlay = Some(Overlay::Review(host, None)),
+            SplitHost(host, axis) if !self.demo() => {
+                self.overlay = Some(Overlay::Review(host, Some(axis)))
             }
             Visit(i) => self.ws.visit(i),
             Open(i) => self.ws.open(i),
@@ -298,7 +351,10 @@ impl Shell {
             }
         };
         let data = &self.ws.catalog;
-        if self.overlay == Some(Credentials) {
+        if data.hosts.is_empty() && matches!(self.overlay, Some(Hosts | New | SshHosts)) {
+            add("New host", "", I::Plus, Edit(Kind::Host, None));
+            add("Import Omassh database", "", I::Layers, Show(Import));
+        } else if self.overlay == Some(Credentials) {
             for (&id, cred) in &data.credentials {
                 add(
                     &cred.name,
@@ -364,6 +420,9 @@ impl Shell {
                 I::Term,
                 Show(Diagnostics),
             );
+            if !self.demo() {
+                add("Import Omassh database", "", I::Layers, Show(Import));
+            }
             add("Switch theme", "", I::Sun, Theme);
             add(
                 "Settings",
@@ -476,6 +535,7 @@ impl Shell {
 }
 
 fn main() {
+    omassh_terminal::askpass::run_if_requested();
     gpui_platform::application().run(move |cx| {
         omassh_terminal::bind_keys(cx);
         cx.bind_keys([KeyBinding::new(
@@ -527,6 +587,7 @@ fn main() {
                 .update(cx, |s, _, cx| {
                     s.path = None;
                     match std::env::var("OMASSH_SCENE").as_deref() {
+                        Ok("import") => s.dispatch(Cmd::Show(Overlay::Import), cx),
                         Ok("review") => s.dispatch(Cmd::Show(Overlay::Review(0, None)), cx),
                         Ok("diagnostics") => s.dispatch(Cmd::Show(Overlay::Diagnostics), cx),
                         Ok("host") => s.dispatch(Cmd::Edit(Kind::Host, Some(0)), cx),
@@ -573,7 +634,10 @@ fn main() {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(50))
                         .await;
-                    if _handle.read_with(cx, |s, _| s.ssh.is_some()).unwrap() {
+                    if _handle
+                        .read_with(cx, |s, _| s.ssh.is_some() && s.import.task.is_none())
+                        .unwrap()
+                    {
                         break;
                     }
                 }

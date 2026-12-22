@@ -1,18 +1,19 @@
 # Omassh Desktop
 
-The native GPUI workspace opens with three **Demo** tabs. Select **SSH** to
-start an interactive terminal using the local OpenSSH client. Omassh checks
-that client and its agent at launch. It only connects when you confirm a
-destination. Host, group and credential edits last until you quit. Only
-display preferences persist. The desktop preview leaves the Go database alone.
+The native GPUI workspace opens your saved connections. A new installation
+starts empty. Create a host or choose **Import Omassh database** to bring
+over your CLI setup. Omassh checks the local OpenSSH client and agent at
+launch. You decide when to connect.
 
 ## Run it
 
 Use stable Rust, a native development toolchain with libclang, Git, curl,
-Python 3 and OpenSSH. From the repository root on macOS or Linux, fetch
+Python 3, OpenSSH and the Go toolchain specified in `go.mod`. From the repository root on macOS or Linux, fetch
 Zig 0.16.0 and Ghostty at `291fd05` once, then run the app. The fetch script
 checks the compiler archive and keeps both dependencies under `.tools/`. Zig downloads
-build dependencies on the first build.
+build dependencies on the first build. The setup script also builds the
+read-only Go importer. Rerun it after updating the importer. The macOS
+bundle includes a signed helper and needs no Go installation to run.
 
 ```sh
 ./hack/desktop-deps.sh
@@ -25,6 +26,46 @@ prints the path of the ad hoc signed app and leaves installation to you.
 This build has been exercised on Apple Silicon. Linux and Windows still need
 native verification.
 
+## Import your CLI database
+
+1. Choose **Import Omassh database** on the start screen, in Settings or
+   from the command palette. Omassh previews the default CLI database
+   under the system config directory, `omassh/omassh.db`. On macOS this is
+   `~/Library/Application Support/omassh/omassh.db`. Use **Choose file**
+   (Cmd/Ctrl+O) for a backup or custom `-db` file. Only select trusted files.
+2. Check the counts for new hosts, groups and credentials. Missing key files
+   are listed and their paths are preserved. Resolve duplicate names, missing
+   references and cycles before importing. Escape cancels the preview.
+3. Click **Import** or press Cmd/Ctrl+Enter. One SQLite transaction commits
+   the reviewed snapshot, including nested groups, direct overrides, tags,
+   ports, jump routes, key paths and credential assignments. No connections
+   start. Select a host to inspect it before connecting.
+
+The helper reads bbolt without upgrading it. Your CLI database, config,
+old sessions, history, forwards and snippets remain with the CLI. Reopen
+the CLI at any time. Desktop changes are local to the desktop app.
+
+The desktop remembers imported IDs. A repeat import adds only new IDs and
+skips earlier ones, including entries you have edited or deleted locally.
+It does not synchronize edits made later in the CLI. Names must be unique
+within each type, ignoring case. A name collision with a different record
+stops the import so an existing login cannot be replaced silently.
+
+### Local data and recovery
+
+`catalog.sqlite3` lives next to `settings.json` in the desktop config folder.
+On macOS that is `~/Library/Application Support/omassh-desktop`. Back it up
+with the app closed. It contains connection details, key paths and references
+to passwords. Treat it as private. A backup does not include key files or
+passwords. If the database cannot be read or belongs to a newer version,
+Omassh leaves it alone. Restore a known good copy or update the app.
+
+A failed save keeps the draft open. If another window saved first, reopen
+Omassh to load its changes. To try a scratch profile, set `OMASSH_APP_HOME`.
+It also isolates legacy discovery to `omassh.db` inside that directory.
+`OMASSH_LEGACY_DB` overrides the source path. These overrides do not create
+a separate OS keychain.
+
 ## Connect with OpenSSH
 
 1. Use **New host** to enter a name, address and optional port for a server
@@ -33,13 +74,14 @@ native verification.
    blank to use OpenSSH defaults. Save the host.
 2. Click **SSH** in the title bar or press **Cmd+Shift+O** on macOS.
    Search for the host and press Enter to review it. Shift+Enter requests
-   a right split and Option+Enter requests a lower split. The **Connect**
-   button on a demo pane also opens the review for its saved host.
+   a right split and Option+Enter requests a lower split. Selecting a
+   host in the sidebar focuses a running session or opens the review.
 3. Check the destination, identity, jump route and executable. **Connect**
    on the review opens a real network connection, including for sample
    addresses. OpenSSH applies your SSH configuration and normal host key
    checks. Verify a new host fingerprint independently before accepting it.
-   Enter passwords or key passphrases only at the OpenSSH prompt.
+   For manual login, enter passwords and key passphrases at the OpenSSH
+   prompt. For a saved password, see [credentials](#credentials-and-deletion).
 4. Look for **SSH** in the pane and **OpenSSH** in the footer. Try `tty`
    and `stty size`. Resize the sidebar or split the pane and run
    `stty size` again. A split of an SSH pane asks you to review a new
@@ -56,7 +98,7 @@ agent authentication and interactive password prompts. Jump hosts use
 `-J` with their resolved addresses, users and ports. Configure jump
 identities in OpenSSH or your agent. The app starts a separate client
 without agent forwarding, connection sharing or configured port forwards.
-It does not supply the password editor's dummy text.
+
 
 The terminal supports scrollback, full-screen programs, terminal mouse
 reporting and composed text. Hold Shift to select text in a mouse-aware
@@ -103,21 +145,12 @@ runs in the background with a three-second timeout. The report omits the
 socket address, key fingerprints, comments and raw command output. The app
 neither changes the agent nor saves the report.
 
-## Try the demo workspace
+## Navigate the workspace
 
-1. Open **Find host or tag**, type `redis`, then press Shift+Enter. A new
-   worker terminal opens to the right of web-01. Drag the divider to resize.
-2. Type `help`, press Enter and try `jobs`. The sample interpreter supports
-   a small command list and history. It cannot execute arbitrary input.
-3. Close that pane. Select its numbered row under **Sessions** to see it again.
-   Closing a tab detaches all its panes. The command `exit` ends only the
-   focused mock session. Quitting the app clears every demo session.
-4. Click a group to fold or expand it. Select a host to focus an existing
-   session or create one. The **+** beside the tabs creates a new session.
-   Search accepts fragments of names, addresses, groups, tags and usernames.
-5. Drag the right edge of the sidebar. Use the gear to change theme, terminal
-   text size and address visibility. When a split cannot fit in the window,
-   Omassh shows the focused pane until there is room again.
+Click a group to fold or expand it. Search by host, address, group, tag
+or username. Use **+** in the tab bar to start another session. Drag the
+sidebar and pane dividers to resize them. When a split cannot fit, Omassh
+shows the focused pane until there is room again.
 
 | Action | macOS | Linux and Windows |
 |---|---|---|
@@ -128,7 +161,7 @@ neither changes the agent nor saves the report.
 | Find host | Cmd+K | Ctrl+Shift+K |
 | Choose SSH host | Cmd+Shift+O | Ctrl+Shift+O |
 | Copy or paste in SSH | Cmd+C or Cmd+V | Ctrl+Shift+C or Ctrl+Shift+V |
-| New demo session | Cmd+T | Ctrl+Shift+T |
+| New SSH session | Cmd+T | Ctrl+Shift+T |
 | Command palette | Cmd+Shift+P | Ctrl+Shift+P |
 | Toggle sidebar | Cmd+B | Ctrl+Shift+B |
 | Settings | Cmd+, | Ctrl+, |
@@ -145,8 +178,7 @@ neither changes the agent nor saves the report.
 
 In a picker use the arrow keys and Enter. In a host picker Shift+Enter splits
 right and Alt+Enter splits down (Option on macOS). Escape dismisses a picker
-or restores a zoomed pane. In the demo terminal Up and Down recall commands.
-The input line supports appending text, paste, Backspace and Ctrl+U to clear.
+or restores a zoomed pane.
 
 ## Edit connections
 
@@ -155,9 +187,9 @@ create a host. Hover over a host or group and click its pencil to edit it.
 The command palette also lists each record by name. Try searching for
 `edit group US East`.
 
-1. Edit **web-01**. The preview shows that **Production** supplies the
-   **Prod deploy** credential. It supplies the username and private key.
-   **US East** supplies the jump host. Each arrow names the source of one
+1. As an example, a host **web-01** may inherit **Production**’s
+   **Prod deploy** credential for its username and private key, and a
+   jump host from **US East**. Each arrow names the source of one
    value. Dim inherited text is a hint and leaves the underlying field empty.
 2. Type a new username. Its source arrow disappears while the key and jump
    host stay inherited. Clear the username to follow the group again.
@@ -194,33 +226,56 @@ value and save again. Failed saves leave the catalog unchanged.
 
 ### Credentials and deletion
 
-A key credential requires a private key path. Suggestions come from the
-demo records. An agent or password credential requires a username. For a
-new password login, type **dummy text only**. The editor keeps only bullets,
-disables copy and cut for that field, and drops the bullets on close. Saving
-a credential inside a host or group draft saves the credential separately.
-Canceling the outer draft leaves that credential available in the demo.
+A key credential requires a private key path. Suggestions come from saved
+records. An agent or password credential requires a username. Creating a
+credential from a host or group editor saves it separately. Canceling the
+outer draft leaves that credential available.
+
+New passwords go to the system keychain. On Linux install `secret-tool`
+and unlock Secret Service. On Windows the provider is Credential Manager.
+An imported password refers to the CLI's existing `omassh` service and
+credential ID. On another computer or after losing the original item, edit
+the credential and enter the password again. A replacement goes into the
+desktop's own `omassh-desktop` service. Leave the field empty on edit to keep
+the existing item. Deleting or replacing it never removes a CLI password.
+
+For a direct password login to an already verified host, choose **Use saved
+password** (Cmd/Ctrl+Enter) in the connection review. OpenSSH needs version
+8.4 or later for this option. A one-use helper accepts the expected password
+prompt for that login. Passwords stay out of arguments, environment variables
+and the database. For a new host, jump route, multi-factor challenge or
+alias that changes the prompt, use **Connect** and sign in manually.
 
 Deleting a credential clears its direct assignments. Deleting a group moves
-its direct hosts and subgroups up one level. To delete a host, first remove
-it from saved jump routes, end its demo sessions with `exit` and close
-any SSH sessions, including detached or ended ones.
+its direct hosts and subgroups up one level. To delete a host, remove it
+from saved jump routes and close its sessions, including detached ones.
 
 ## Preferences and tests
 
 The app saves appearance, font size, address visibility, sidebar visibility and
 width in `omassh-desktop/settings.json` under the operating system's config
 directory. On macOS this is below `~/Library/Application Support`.
-Set `OMASSH_APP_HOME` to a scratch directory to isolate preferences.
+Set `OMASSH_APP_HOME` to isolate preferences and saved connections.
 An unreadable file is left intact and the footer reports temporary settings.
 
 ```sh
+go test ./hack/desktop-import
 cargo fmt --all --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
-GPUI window tests exercise real input dispatch against sample data.
+GPUI tests use sample data and temporary SQLite catalogs. Keychain write
+and failure tests use an in-memory provider. Run the opt-in Go round trip
+and password login tests with the repository's Go toolchain installed.
+They use temporary credentials, a private loopback server and a scratch
+database created by the real CLI writer.
+
+```sh
+cargo test --locked -p omassh-core the_go_writer -- --ignored
+cargo test --locked -p omassh-app --test password -- --ignored
+```
+
 The regular suite uses temporary executables for discovery. On macOS or
 Linux with OpenSSH in `/usr/bin`, run this opt-in test for a real agent.
 It starts a private agent, checks the empty state, adds a disposable key,
@@ -244,7 +299,7 @@ cargo test --locked -p omassh-app interactive_openssh -- --ignored
 To capture a native frame on macOS, use a test build. The window exits
 after saving. Omit `OMASSH_SCENE` for the default session, or use
 `split`, `commands`, `settings`, `diagnostics`, `review`, `host`, `group`, `credential`, `password`,
-`suggestions` or `errors`. Add `OMASSH_SMALL=1` for a 740 × 470 window.
+`suggestions` or `errors`. Use `library` and `import` with a scratch profile for the real catalog. Add `OMASSH_SMALL=1` for a 740 × 470 window.
 
 ```sh
 OMASSH_APP_HOME="$(mktemp -d)" OMASSH_SCENE=split OMASSH_CAPTURE=/tmp/omassh-split.png \
@@ -253,7 +308,9 @@ OMASSH_APP_HOME="$(mktemp -d)" OMASSH_SCENE=split OMASSH_CAPTURE=/tmp/omassh-spl
 
 The layout takes inspiration from [Herdr](https://herdr.dev/). The code
 keeps pane layout and session identity in `workspace.rs`, sample data and
-responses in `mock.rs`, and inheritance and routes in `catalog.rs`.
+responses in `mock.rs` for tests and screenshots. The `omassh-core` crate owns
+the catalog, inheritance, SQLite transactions, credential references and
+migration plans. `library.rs` connects those operations to GPUI.
 `form.rs` builds and validates drafts. `editor.rs` renders the editors and
 handles their commands. Input, workspace rendering and preferences live in
 `input.rs`, `ui.rs` and `theme.rs`. Local discovery lives in `openssh.rs`

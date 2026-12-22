@@ -1,0 +1,19 @@
+[package]
+name = "omassh-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
+
+[dev-dependencies]
+tempfile = "3"

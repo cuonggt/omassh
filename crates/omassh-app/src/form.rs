@@ -35,7 +35,7 @@ impl Field {
             Key => "Private key path",
             Jump => "Jump host",
             Method => "Authentication",
-            Password => "Demo password",
+            Password => "Password",
         }
     }
 
@@ -73,6 +73,8 @@ pub struct Editor {
     pub selection: Selection,
     pub values: BTreeMap<Field, String>,
     pub errors: Errors,
+    pub password: omassh_core::vault::Secret,
+    pub save_error: Option<&'static str>,
     pub picker: Option<usize>,
     pub deleting: bool,
     pub blocked: Option<&'static str>,
@@ -138,6 +140,8 @@ impl Editor {
             selection: Selection::default(),
             values: BTreeMap::new(),
             errors: Errors::new(),
+            password: Default::default(),
+            save_error: None,
             picker: None,
             deleting: false,
             blocked: None,
@@ -230,6 +234,7 @@ impl Editor {
         if self.method != method {
             self.method = method;
             self.values.remove(&Password);
+            self.password = Default::default();
             self.errors.retain(|f, _| *f == Name);
         }
         self.focus_on(Method);
@@ -237,9 +242,22 @@ impl Editor {
 
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
         let f = self.focus;
-        // This preview has no secret store. Never keep even a draft password,
-        // or pass it to the renderer, selection API, clipboard or settings.
+        // All UI offsets address the mask. Only this buffer ever contains
+        // the actual characters, including for selection and IME replacement.
         let inserted = if f == Password {
+            let offset = |i: usize| {
+                self.password
+                    .char_indices()
+                    .nth(i / '•'.len_utf8())
+                    .map_or(self.password.len(), |(i, _)| i)
+            };
+            let (start, end) = (offset(range.start), offset(range.end));
+            let mut next =
+                zeroize::Zeroizing::new(String::with_capacity(self.password.len() + text.len()));
+            next.push_str(&self.password[..start]);
+            next.push_str(text);
+            next.push_str(&self.password[end..]);
+            self.password = next;
             "•".repeat(text.chars().count())
         } else {
             text.to_owned()
@@ -384,7 +402,10 @@ impl Editor {
                 && self.text(Password).is_empty()
                 && !self.existing_password(data)
             {
-                errors.insert(Password, "Type a dummy password for the demo.");
+                errors.insert(
+                    Password,
+                    "Enter a password to store in the system keychain.",
+                );
             }
         } else {
             if !self.value(Credential).is_empty() && p.credential.is_none() {
@@ -467,6 +488,11 @@ impl Editor {
                         name: name.into(),
                         user: p.user,
                         method: self.method,
+                        secret: if self.method == crate::catalog::Method::Password {
+                            data.credentials.get(&id).and_then(|c| c.secret.clone())
+                        } else {
+                            None
+                        },
                         key: if self.method == crate::catalog::Method::Key {
                             p.key
                         } else {

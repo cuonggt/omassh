@@ -2,7 +2,8 @@
 
 // A short-lived loopback server for the opt-in GPUI test. Run only in a
 // new private directory. It accepts the freshly generated client key and
-// an interactive PTY request, never a password, command or forward.
+// an interactive PTY request. The opt-in password fixture substitutes a
+// single random password for the client key and sends it down the test pipe.
 package main
 
 import (
@@ -98,6 +99,15 @@ func main() {
 		Handler:          shell,
 		MaxTimeout:       3 * time.Minute,
 		PublicKeyHandler: func(c ssh.Context, k ssh.PublicKey) bool { return c.User() == "tester" && ssh.KeysEqual(k, allow) },
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--password" {
+		var token [20]byte
+		_, err = rand.Read(token[:])
+		check(err)
+		password := fmt.Sprintf("%x", token)
+		server.PublicKeyHandler = nil
+		server.PasswordHandler = func(c ssh.Context, p string) bool { return c.User() == "tester" && p == password }
+		fmt.Println(password)
 	}
 	server.AddHostKey(signer)
 	go func() { _, _ = io.Copy(io.Discard, os.Stdin); _ = server.Close() }()
