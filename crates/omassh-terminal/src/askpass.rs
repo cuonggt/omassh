@@ -72,6 +72,12 @@ impl Channel {
         })
     }
 
+    pub fn configure_process(&self, cmd: &mut std::process::Command) {
+        cmd.env("SSH_ASKPASS", &self.helper)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env(SOCKET, &self.path);
+    }
+
     pub fn configure(&self, cmd: &mut CommandBuilder) {
         cmd.env("SSH_ASKPASS", &self.helper);
         cmd.env("SSH_ASKPASS_REQUIRE", "force");

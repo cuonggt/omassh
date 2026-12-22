@@ -1313,3 +1313,59 @@ fn history_search_reviews_current_host_and_clears_only_on_confirmation(cx: &mut 
         assert_eq!(s.ws.catalog.hosts.len(), 1);
     });
 }
+
+#[gpui::test]
+fn tunnel_editor_validates_switches_direction_and_reviews_without_connecting(
+    cx: &mut TestAppContext,
+) {
+    use omassh_core::tunnel::Forward;
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.dispatch(crate::Cmd::Show(Overlay::Tunnels), cx)
+        })
+    });
+    cx.run_until_parked();
+    keys(cx, "cmd-n", "ctrl-n");
+    cx.simulate_keystrokes("tab right tab");
+    cx.simulate_input("65536");
+    cx.simulate_keystrokes("enter");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.forward, Forward::Remote);
+        assert_eq!(e.focus, Field::Listen);
+        assert!(e.errors.contains_key(&Field::Destination));
+        assert!(s.ws.catalog.tunnels.is_empty());
+    });
+    cx.simulate_input("8080");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("[::1]:3000");
+    cx.simulate_keystrokes("enter");
+    let id = shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::Tunnels));
+        let (&id, rule) = s.ws.catalog.tunnels.iter().next().unwrap();
+        assert_eq!(rule.spec().unwrap(), "127.0.0.1:8080:[::1]:3000");
+        id
+    });
+    cx.simulate_keystrokes("8 0 8 0 enter");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, Some(Overlay::TunnelReview(id)));
+        assert!(s.held_tunnel(id).is_none() && s.history.is_empty());
+    });
+    cx.simulate_keystrokes("escape");
+    keys(cx, "cmd-e", "ctrl-e");
+    click(cx, "Dynamic");
+    keys(cx, "cmd-s", "ctrl-s");
+    shell.read_with(cx, |s, _| {
+        let t = &s.ws.catalog.tunnels[&id];
+        assert_eq!(t.kind, Forward::Dynamic);
+        assert!(t.dest.is_empty());
+        assert_eq!(t.spec().as_deref(), Some("127.0.0.1:8080"));
+    });
+    keys(
+        cx,
+        "cmd-e cmd-shift-backspace enter",
+        "ctrl-e ctrl-shift-backspace enter",
+    );
+    shell.read_with(cx, |s, _| assert!(s.ws.catalog.tunnels.is_empty()));
+}

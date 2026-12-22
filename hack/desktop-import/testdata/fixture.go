@@ -32,7 +32,12 @@ func main() {
 			{ID: "edge", Name: "edge-01", Addr: "192.0.2.18", User: "ops"},
 			{ID: "lab", Name: "lab", Addr: "2001:db8::2", CredentialID: "abc123"},
 			{ID: "test", Name: "web-stage", Addr: "192.0.2.23", GroupID: "test"},
-		}, nil,
+		},
+		[]store.Forward{
+			{ID: "local", HostID: "db", Kind: store.ForwardLocal, ListenPort: 15432, Dest: "db.internal", DestPort: 5432},
+			{ID: "remote", HostID: "test", Kind: store.ForwardRemote, ListenPort: 8000, Dest: "::1", DestPort: 8080},
+			{ID: "dynamic", HostID: "edge", Kind: store.ForwardDynamic, Listen: "::1", ListenPort: 1080},
+		},
 		[]store.Credential{
 			{ID: "abc123", Name: "Lab login", Kind: store.CredentialPassword, User: "alex"},
 			{ID: "agent", Name: "Development", Kind: store.CredentialAgent, User: "dev"},

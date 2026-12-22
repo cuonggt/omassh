@@ -142,7 +142,7 @@ pub(super) fn run(
     Ok(())
 }
 
-fn authorize(stream: &mut UnixStream, endpoint: &Endpoint) -> Result<u8> {
+pub(super) fn authorize(stream: &mut UnixStream, endpoint: &Endpoint) -> Result<u8> {
     secure(stream)?;
     let mut hello = [0; VERSION.len() + 16 + 1];
     stream.read_exact(&mut hello)?;

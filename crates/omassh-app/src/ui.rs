@@ -213,6 +213,13 @@ impl Shell {
             )
             .when(!self.demo(), |bar| {
                 bar.child(self.tool(
+                    "tunnels",
+                    "SSH tunnels",
+                    Icon::Route,
+                    Cmd::Show(Overlay::Tunnels),
+                    cx,
+                ))
+                .child(self.tool(
                     "history",
                     "Connection history",
                     Icon::History,
@@ -265,7 +272,9 @@ impl Shell {
     fn finish_drag(&mut self) {
         match self.drag.take() {
             Some(Drag::Sidebar) => self.save(),
-            Some(Drag::Divider { .. }) => self.checkpoint(),
+            Some(Drag::Divider { .. }) => {
+                self.checkpoint();
+            }
             _ => (),
         }
     }
@@ -297,7 +306,7 @@ impl Shell {
             let label = match kind {
                 Kind::Group => &data.groups[&i].name,
                 Kind::Host => &data.hosts[&i].name,
-                Kind::Credential => unreachable!(),
+                Kind::Credential | Kind::Tunnel => unreachable!(),
             };
             let edit_name = format!("Edit {} {label}", kind.label());
             let edit = self
@@ -385,6 +394,9 @@ impl Shell {
                     })
                     .child(icon(Icon::Server).text_color(rgb(if current { c.blue } else { c.dim })))
                     .child(label)
+                    .when_some(self.tunnel_badge(i), |d, color| {
+                        d.child(icon(Icon::Route).size(px(14.)).text_color(rgb(color)))
+                    })
                     .when(live, |d| d.child(dot(c.green)))
                     .child(edit),
             );
@@ -1128,6 +1140,18 @@ impl Shell {
                     .child(self.button("cancel-end","Cancel",Cmd::Dismiss,cx).px(px(10.)).h(px(30.)).child("Cancel"))
                     .child(self.button("end-now","End session",Cmd::End(id),cx).px(px(10.)).h(px(30.)).bg(rgb(c.selected)).text_color(rgb(c.amber)).child("End session")))));
         }
+        if overlay == Overlay::Tunnels {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.tunnel_panel(cx)));
+        }
+        if let Overlay::TunnelReview(id) = overlay {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.tunnel_review(id, cx)));
+        }
         if overlay == Overlay::ClearHistory {
             return base
                 .pt_0()
@@ -1511,7 +1535,9 @@ impl Render for Shell {
                     .items_center()
                     .justify_center()
                     .child(div().rounded_md().bg(rgb(c.raised)).px_4().py_2().child(
-                        if self.handing_off {
+                        if self.tunnels.changing {
+                            "Updating tunnel…"
+                        } else if self.handing_off {
                             "Opening external terminal…"
                         } else if matches!(
                             self.overlay,

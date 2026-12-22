@@ -62,7 +62,7 @@ fn load(db: &Connection) -> Result<(String, Catalog)> {
         .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
         .map_err(|_| BROKEN)?
     {
-        1 => (),
+        1 | 2 => (),
         0 => return Err(BROKEN),
         _ => return Err(NEWER),
     }
@@ -84,6 +84,10 @@ fn load(db: &Connection) -> Result<(String, Catalog)> {
         let kind: String = row.get(1).map_err(|_| BROKEN)?;
         let json: String = row.get(2).map_err(|_| BROKEN)?;
         match kind.as_str() {
+            "tunnel" => {
+                data.tunnels
+                    .insert(id, serde_json::from_str(&json).map_err(|_| BROKEN)?);
+            }
             "host" => {
                 data.hosts
                     .insert(id, serde_json::from_str(&json).map_err(|_| BROKEN)?);
@@ -169,6 +173,15 @@ impl Catalog {
                 || c.key.contains("PRIVATE KEY-----")
             {
                 return Err("Check the credential types, usernames and key paths.");
+            }
+        }
+        for (&id, t) in &self.tunnels {
+            if !ids.insert(id)
+                || id >= self.next
+                || !self.hosts.contains_key(&t.host)
+                || t.spec().is_none()
+            {
+                return Err("Check the tunnel addresses, ports and linked hosts.");
             }
         }
         for p in self.profiles() {
@@ -335,6 +348,14 @@ impl Store {
         let original = data;
         let data = staged.as_ref().unwrap_or(original);
         data.validate()?;
+        // Version 1 readers cannot decode a tunnel record. Signal a newer
+        // format instead of corruption, and allow v1 again after the last
+        // rule is removed. The marker and records change atomically.
+        if old.tunnels.is_empty() != data.tunnels.is_empty() {
+            let version = if data.tunnels.is_empty() { 1 } else { 2 };
+            tx.pragma_update(None, "user_version", version)
+                .map_err(|_| WRITE)?;
+        }
         let revision = Uuid::new_v4().to_string();
         tx.execute(
             "UPDATE state SET revision=?1,next_id=?2 WHERE id=1",
@@ -369,6 +390,7 @@ impl Store {
                 };
             }
             write_records!(hosts, "host");
+            write_records!(tunnels, "tunnel");
             tx.execute(
                 "DELETE FROM launches WHERE host NOT IN
                         (SELECT id FROM records WHERE kind='host')",

@@ -11,6 +11,7 @@ pub enum Kind {
     Host,
     Group,
     Credential,
+    Tunnel,
 }
 
 impl Kind {
@@ -19,6 +20,7 @@ impl Kind {
             Self::Host => "host",
             Self::Group => "group",
             Self::Credential => "credential",
+            Self::Tunnel => "tunnel",
         }
     }
 }
@@ -86,6 +88,7 @@ pub struct Catalog {
     // again must never resurrect an entry the user removed on the desktop.
     pub(crate) imported: BTreeMap<String, Id>,
     pub hosts: BTreeMap<Id, Host>,
+    pub tunnels: BTreeMap<Id, crate::tunnel::Tunnel>,
     pub groups: BTreeMap<Id, Group>,
     pub credentials: BTreeMap<Id, Credential>,
     pub(crate) next: Id,
@@ -149,6 +152,7 @@ impl Catalog {
             Kind::Host => find!(self.hosts),
             Kind::Group => find!(self.groups),
             Kind::Credential => find!(self.credentials),
+            Kind::Tunnel => None,
         }
     }
 
@@ -283,7 +287,13 @@ impl Catalog {
 
     pub fn remove(&mut self, kind: Kind, id: Id) -> Result<(), &'static str> {
         match kind {
+            Kind::Tunnel => {
+                self.tunnels.remove(&id);
+            }
             Kind::Host => {
+                if self.tunnels.values().any(|t| t.host == id) {
+                    return Err("Remove this host’s tunnel rules first.");
+                }
                 if self
                     .profiles()
                     .any(|p| same(&p.jump, &self.hosts[&id].name))

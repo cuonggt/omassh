@@ -9,7 +9,8 @@
 > [Quit and reopen](docs/desktop.md#resume-your-workspace) to return to the same shells,
 > tabs and splits. [Search terminal output](docs/desktop.md#find-in-terminal) with
 > Cmd+F or Ctrl+Shift+F. Use **End SSH session** to disconnect.
-> The Go client is documented below.
+> Manage [persistent SSH tunnels](docs/desktop.md#ssh-tunnels) with
+> Cmd+Shift+J or Ctrl+Shift+J. The Go client is documented below.
 
 A keyboard-driven SSH client for the terminal — Termius's data model, lazygit's
 interaction model, running on top of real OpenSSH.

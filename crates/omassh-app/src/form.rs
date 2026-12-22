@@ -1,6 +1,7 @@
 //! Editor state is separate from saved records. The preview and Save both use
 //! Catalog::resolve, and the form never copies inherited text into an override.
 use crate::catalog::*;
+use omassh_core::tunnel::{Forward, Tunnel, parse_endpoint};
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -18,6 +19,9 @@ pub enum Field {
     Jump,
     Method,
     Password,
+    TunnelHost,
+    Listen,
+    Destination,
 }
 use Field::*;
 
@@ -34,13 +38,17 @@ impl Field {
             User => "Username",
             Key => "Private key path",
             Jump => "Jump host",
+            Method if kind == Kind::Tunnel => "Forwarding",
+            TunnelHost => "SSH host",
+            Listen => "Listen address and port",
+            Destination => "Destination and port",
             Method => "Authentication",
             Password => "Password",
         }
     }
 
     pub fn offers_choices(self) -> bool {
-        matches!(self, Group | Tags | Credential | Key | Jump)
+        matches!(self, Group | Tags | Credential | Key | Jump | TunnelHost)
     }
 }
 
@@ -68,6 +76,7 @@ pub type Errors = BTreeMap<Field, &'static str>;
 pub struct Editor {
     pub kind: Kind,
     pub id: Option<Id>,
+    pub forward: Forward,
     pub method: crate::catalog::Method,
     pub focus: Field,
     pub selection: Selection,
@@ -136,6 +145,7 @@ impl Editor {
         let mut e = Self {
             kind,
             id,
+            forward: Default::default(),
             method: Default::default(),
             focus: Name,
             selection: Selection::default(),
@@ -150,6 +160,18 @@ impl Editor {
         };
         if let Some(id) = id {
             let (name, profile) = match kind {
+                Kind::Tunnel => {
+                    let t = &data.tunnels[&id];
+                    e.forward = t.kind;
+                    e.values
+                        .insert(TunnelHost, data.hosts[&t.host].name.clone());
+                    e.values.insert(Listen, t.listen_text());
+                    if t.kind != Forward::Dynamic {
+                        e.values.insert(Destination, t.destination());
+                    }
+                    e.focus_on(Listen);
+                    return e;
+                }
                 Kind::Host => {
                     let h = &data.hosts[&id];
                     e.values.insert(Address, h.addr.clone());
@@ -185,12 +207,20 @@ impl Editor {
                 }
             }
         }
-        e.focus_on(Name);
+        e.focus_on(if kind == Kind::Tunnel {
+            TunnelHost
+        } else {
+            Name
+        });
         e
     }
 
     pub fn rows(&self) -> &'static [&'static [Field]] {
         match self.kind {
+            Kind::Tunnel if self.forward == Forward::Dynamic => {
+                &[&[TunnelHost], &[Method], &[Listen]]
+            }
+            Kind::Tunnel => &[&[TunnelHost], &[Method], &[Listen], &[Destination]],
             Kind::Host => &[
                 &[Name],
                 &[Address, Port],
@@ -301,6 +331,7 @@ impl Editor {
                 .map(|(_, g)| g.name.clone())
                 .collect(),
             Credential => data.credentials.values().map(|c| c.name.clone()).collect(),
+            TunnelHost => data.hosts.values().map(|h| h.name.clone()).collect(),
             Jump => data
                 .hosts
                 .iter()
@@ -366,6 +397,48 @@ impl Editor {
         }
     }
 
+    pub fn tunnel(&self, data: &Catalog) -> Result<Tunnel, Errors> {
+        let mut errors = Errors::new();
+        let host = data.named(Kind::Host, self.value(TunnelHost));
+        if host.is_none() {
+            errors.insert(TunnelHost, "Choose a saved SSH host.");
+        }
+        let listen = parse_endpoint(self.value(Listen), true);
+        if listen.is_none() {
+            errors.insert(Listen, "Use a port from 1–65535 or an IP and port.");
+        }
+        let target = if self.forward == Forward::Dynamic {
+            Some((String::new(), 0))
+        } else {
+            parse_endpoint(self.value(Destination), false)
+        };
+        if target.is_none() {
+            errors.insert(Destination, "Use host:port or [IPv6]:port.");
+        }
+        let (Some(host), Some((listen, listen_port)), Some((dest, dest_port))) =
+            (host, listen, target)
+        else {
+            return Err(errors);
+        };
+        let rule = Tunnel {
+            host,
+            kind: self.forward,
+            listen,
+            listen_port,
+            dest,
+            dest_port,
+        };
+        if data
+            .tunnels
+            .iter()
+            .any(|(id, t)| Some(*id) != self.id && t == &rule)
+        {
+            errors.insert(Listen, "This tunnel already exists.");
+            return Err(errors);
+        }
+        Ok(rule)
+    }
+
     pub fn existing_password(&self, data: &Catalog) -> bool {
         self.kind == Kind::Credential
             && self
@@ -376,6 +449,13 @@ impl Editor {
     // Build the exact candidate before committing. A failed validation must
     // never leave a stray auto-created group or partially rewired jump route.
     pub fn candidate(&self, data: &Catalog) -> Result<(Catalog, Id), Errors> {
+        if self.kind == Kind::Tunnel {
+            let rule = self.tunnel(data)?;
+            let mut next = data.clone();
+            let id = self.id.unwrap_or_else(|| next.allocate());
+            next.tunnels.insert(id, rule);
+            return Ok((next, id));
+        }
         let mut errors = Errors::new();
         let name = self.value(Name);
         if name.is_empty() {
@@ -453,6 +533,7 @@ impl Editor {
         let mut next = data.clone();
         let id = self.id.unwrap_or_else(|| next.allocate());
         match self.kind {
+            Kind::Tunnel => unreachable!(),
             Kind::Host => {
                 if p.group.is_none() && !self.value(Group).is_empty() {
                     let group = next.allocate();

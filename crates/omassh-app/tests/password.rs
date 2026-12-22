@@ -12,13 +12,13 @@ use std::{
 #[gpui::test]
 #[ignore = "requires Go, OpenSSH, a local PTY and loopback"]
 fn a_saved_password_opens_a_verified_loopback_shell(cx: &mut gpui::TestAppContext) {
-    loopback(cx, false);
+    loopback(cx, Mode::Interactive);
 }
 
 #[gpui::test]
 #[ignore = "requires Go, OpenSSH, a local PTY and loopback"]
 fn reattach_restores_the_same_shell_and_output_while_away(cx: &mut gpui::TestAppContext) {
-    loopback(cx, true);
+    loopback(cx, Mode::Persistent);
 }
 
 fn wait_for(
@@ -41,7 +41,19 @@ fn wait_for(
     }
 }
 
-fn loopback(cx: &mut gpui::TestAppContext, persistent: bool) {
+#[gpui::test]
+#[ignore = "requires Go, OpenSSH and loopback"]
+fn a_verified_tunnel_uses_the_one_time_password_channel(cx: &mut gpui::TestAppContext) {
+    loopback(cx, Mode::Tunnel);
+}
+
+enum Mode {
+    Interactive,
+    Persistent,
+    Tunnel,
+}
+
+fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
     use omassh_terminal::holder::{Endpoint, State};
     use std::os::unix::fs::DirBuilderExt;
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
@@ -105,7 +117,50 @@ fn loopback(cx: &mut gpui::TestAppContext, persistent: bool) {
     .map(Into::into);
     cx.executor().allow_parking();
 
-    if persistent {
+    if matches!(mode, Mode::Tunnel) {
+        use omassh_terminal::holder::TunnelState;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = listener.local_addr().unwrap().port();
+        let mut args = Vec::from(args);
+        let tty = args.iter().position(|arg| arg == "-tt").unwrap();
+        args.splice(
+            tty..=tty,
+            [
+                "-v",
+                "-T",
+                "-N",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-D",
+                &format!("127.0.0.1:{bind}"),
+            ]
+            .map(std::ffi::OsString::from),
+        );
+        let endpoint = Endpoint::create();
+        drop(listener);
+        endpoint
+            .launch_tunnel(
+                &home,
+                Path::new(env!("CARGO_BIN_EXE_omassh-app")),
+                Path::new("/usr/bin/ssh"),
+                &args,
+                Some(password),
+            )
+            .unwrap();
+        let start = Instant::now();
+        let state = loop {
+            let status = endpoint.tunnel_state(&home);
+            if matches!(status, TunnelState::Running | TunnelState::Failed(_))
+                || start.elapsed() > Duration::from_secs(7)
+            {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        endpoint.end(&home).unwrap();
+        endpoint.forget(&home);
+        assert_eq!(state, TunnelState::Running);
+    } else if matches!(mode, Mode::Persistent) {
         let endpoint = Endpoint::create();
         endpoint
             .launch(

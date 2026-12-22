@@ -109,7 +109,7 @@ func main() {
 		fmt.Println(password)
 	}
 	// The jump probe may forward only to this same disposable listener.
-	if len(os.Args) == 2 && os.Args[1] == "--jump" {
+	if len(os.Args) == 2 && (os.Args[1] == "--jump" || os.Args[1] == "--tunnels") {
 		server.ChannelHandlers = map[string]ssh.ChannelHandler{
 			"session":      ssh.DefaultSessionHandler,
 			"direct-tcpip": ssh.DirectTCPIPHandler,
@@ -120,6 +120,16 @@ func main() {
 		config += fmt.Sprintf(" IdentityFile %q\n IdentitiesOnly yes\n", filepath.Join(dir, "test-key"))
 		config += "Host fixture-jump\n HostName 127.0.0.1\n"
 		config += fmt.Sprintf("Host fixture-destination\n HostName 127.0.0.1\n Port %d\n ProxyJump tester@fixture-jump:%d\n", port, port)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--tunnels" {
+		reverse := &ssh.ForwardedTCPHandler{}
+		server.RequestHandlers = map[string]ssh.RequestHandler{
+			"tcpip-forward":        reverse.HandleSSHRequest,
+			"cancel-tcpip-forward": reverse.HandleSSHRequest,
+		}
+		server.ReversePortForwardingCallback = func(_ ssh.Context, host string, p uint32) bool {
+			return host == "127.0.0.1" && p >= 1024 && p != uint32(port)
+		}
 	}
 	check(os.WriteFile("ssh_config", []byte(config), 0600))
 	server.AddHostKey(signer)

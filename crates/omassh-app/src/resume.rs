@@ -32,6 +32,8 @@ struct SavedSession {
 struct Saved {
     version: u32,
     sessions: BTreeMap<Id, SavedSession>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tunnels: BTreeMap<Id, crate::tunnels::Held>,
     tabs: Vec<Tab>,
     current: usize,
     collapsed: Vec<Id>,
@@ -61,7 +63,12 @@ impl Saved {
         let mut endpoints = HashSet::new();
         let mut panes = HashSet::new();
         let mut keys = HashSet::new();
-        self.version == VERSION
+        self.version == if self.tunnels.is_empty() { VERSION } else { 2 }
+            && self.tunnels.iter().all(|(id, held)| {
+                ws.catalog.tunnels.contains_key(id)
+                    && ws.catalog.hosts.contains_key(&held.host)
+                    && endpoints.insert(&held.endpoint)
+            })
             && self.current < self.tabs.len().max(1)
             && self.serial < usize::MAX / 2
             && self.sessions.iter().all(|(id, s)| {
@@ -85,6 +92,7 @@ impl Saved {
 pub struct WorkspaceFile {
     pub profile: PathBuf,
     pub handles: BTreeMap<Id, Endpoint>,
+    pub tunnels: BTreeMap<Id, crate::tunnels::Held>,
     lock: File,
     last: Vec<u8>,
 }
@@ -98,7 +106,7 @@ impl Drop for WorkspaceFile {
 }
 
 impl WorkspaceFile {
-    fn open(dir: &Path, ws: &mut Workspace) -> Result<Self, &'static str> {
+    pub(super) fn open(dir: &Path, ws: &mut Workspace) -> Result<Self, &'static str> {
         let profile = dir.canonicalize().map_err(|_| WRITE_ERROR)?;
         let lock = File::options()
             .create(true)
@@ -112,6 +120,7 @@ impl WorkspaceFile {
         let mut file = Self {
             profile,
             handles: BTreeMap::new(),
+            tunnels: BTreeMap::new(),
             lock,
             last: Vec::new(),
         };
@@ -124,6 +133,7 @@ impl WorkspaceFile {
         if !saved.valid(ws) {
             return Err(INVALID);
         }
+        file.tunnels = saved.tunnels;
         ws.tabs = saved.tabs;
         ws.current = saved.current;
         ws.serial = saved.serial;
@@ -145,7 +155,8 @@ impl WorkspaceFile {
         let mut collapsed: Vec<_> = ws.collapsed.iter().copied().collect();
         collapsed.sort_unstable();
         let saved = Saved {
-            version: VERSION,
+            version: if self.tunnels.is_empty() { VERSION } else { 2 },
+            tunnels: self.tunnels.clone(),
             tabs: ws.tabs.clone(),
             current: ws.current,
             collapsed,
@@ -201,14 +212,18 @@ impl Shell {
         }
     }
 
-    pub fn checkpoint(&mut self) {
-        if let Some(file) = &mut self.resume {
-            if file.save(&self.ws).is_err() {
-                self.resume_warning = Some(WRITE_ERROR);
-            } else if self.resume_warning == Some(WRITE_ERROR) {
-                self.resume_warning = None;
-            }
+    pub fn checkpoint(&mut self) -> bool {
+        let Some(file) = &mut self.resume else {
+            return false;
+        };
+        if file.save(&self.ws).is_err() {
+            self.resume_warning = Some(WRITE_ERROR);
+            return false;
         }
+        if self.resume_warning == Some(WRITE_ERROR) {
+            self.resume_warning = None;
+        }
+        true
     }
 
     pub fn attach_session(&mut self, id: Id, starting: bool, cx: &mut Context<Self>) {

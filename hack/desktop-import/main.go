@@ -21,6 +21,7 @@ type snapshot struct {
 	Hosts       []store.Host       `json:"hosts"`
 	Groups      []store.Group      `json:"groups"`
 	Credentials []store.Credential `json:"credentials"`
+	Tunnels     []store.Forward    `json:"tunnels"`
 	Forwards    int                `json:"forwards"`
 	Snippets    int                `json:"snippets"`
 	History     int                `json:"history"`
@@ -71,6 +72,10 @@ func read(path string) (snapshot, error) {
 			return err
 		}
 		s.Credentials, err = records(tx.Bucket([]byte("credentials")), func(c store.Credential) string { return c.ID })
+		if err != nil {
+			return err
+		}
+		s.Tunnels, err = records(tx.Bucket([]byte("forwards")), func(f store.Forward) string { return f.ID })
 		if err != nil {
 			return err
 		}

@@ -15,9 +15,9 @@ use omassh_core::vault::{self, Reference, Secret};
 use omassh_terminal::askpass::Password;
 
 pub(super) struct Plan {
-    saved: Option<Reference>,
+    pub saved: Option<Reference>,
     pub connection: Connection,
-    auth: String,
+    pub auth: String,
     pub args: Vec<OsString>,
 }
 
@@ -66,6 +66,14 @@ fn route(data: &Catalog, mut name: String) -> Result<String, &'static str> {
 }
 
 fn plan(data: &Catalog, id: Id) -> Result<Plan, &'static str> {
+    build(data, id, None)
+}
+
+fn build(
+    data: &Catalog,
+    id: Id,
+    tunnel: Option<&omassh_core::tunnel::Tunnel>,
+) -> Result<Plan, &'static str> {
     let h = data.hosts.get(&id).ok_or("Choose an existing host.")?;
     let fields = data.resolve(&h.profile);
     let user = fields.user.text;
@@ -76,13 +84,10 @@ fn plan(data: &Catalog, id: Id) -> Result<Plan, &'static str> {
     // A new interactive session must not reuse an existing control master
     // or start configured forwards or a remote command behind the preview.
     let mut args: Vec<OsString> = [
-        "-tt",
         "-o",
         "ControlPath=none",
         "-o",
         "ControlMaster=no",
-        "-o",
-        "ClearAllForwardings=yes",
         "-o",
         "ForwardAgent=no",
         "-o",
@@ -95,6 +100,31 @@ fn plan(data: &Catalog, id: Id) -> Result<Plan, &'static str> {
     .into_iter()
     .map(Into::into)
     .collect();
+    if let Some(rule) = tunnel {
+        let spec = rule.spec().ok_or("Check the tunnel addresses and ports.")?;
+        args.extend(
+            ["-T", "-N", "-v", rule.kind.flag(), &spec]
+                .into_iter()
+                .map(OsString::from),
+        );
+        for option in [
+            "ClearAllForwardings=no",
+            "ExitOnForwardFailure=yes",
+            "ForkAfterAuthentication=no",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=3",
+            "GatewayPorts=no",
+            "ForwardX11=no",
+            "StrictHostKeyChecking=yes",
+            "UpdateHostKeys=no",
+            "AddKeysToAgent=no",
+        ] {
+            args.extend(["-o".into(), option.into()]);
+        }
+    } else {
+        args.insert(0, "-tt".into());
+        args.extend(["-o".into(), "ClearAllForwardings=yes".into()]);
+    }
     if !user.is_empty() {
         args.extend(["-l".into(), user.clone().into()]);
     }
@@ -162,6 +192,31 @@ fn plan(data: &Catalog, id: Id) -> Result<Plan, &'static str> {
     } else {
         None
     };
+    if tunnel.is_some() {
+        if fields.method == Some(Method::Password) && key.is_empty() && saved.is_none() {
+            return Err("Use a key or agent for a tunnel through a jump host.");
+        }
+        if saved.is_some() {
+            args.splice(
+                0..0,
+                [
+                    "-o",
+                    "BatchMode=no",
+                    "-o",
+                    "PreferredAuthentications=password",
+                    "-o",
+                    "NumberOfPasswordPrompts=1",
+                ]
+                .into_iter()
+                .map(OsString::from),
+            );
+        } else {
+            args.splice(
+                0..0,
+                ["-o", "BatchMode=yes"].into_iter().map(OsString::from),
+            );
+        }
+    }
     Ok(Plan {
         saved,
         args,
@@ -276,7 +331,15 @@ impl Shell {
     }
 
     pub fn launch_plan(&self, host: Id) -> Result<Plan, &'static str> {
-        let plan = plan(&self.ws.catalog, host)?;
+        self.client_plan(host, None)
+    }
+
+    pub fn client_plan(
+        &self,
+        host: Id,
+        tunnel: Option<&omassh_core::tunnel::Tunnel>,
+    ) -> Result<Plan, &'static str> {
+        let plan = build(&self.ws.catalog, host, tunnel)?;
         // All network tests use an isolated config with a pinned loopback key.
         #[cfg(test)]
         let plan = {
@@ -548,6 +611,15 @@ impl Shell {
                         .child(icon(Icon::Edit))
                         .child("Edit host"),
                     )
+                    .when(!reconnect && !self.demo(), |d| {
+                        d.child(self.tool(
+                            "tunnel-for-host",
+                            "New tunnel for this host",
+                            Icon::Route,
+                            Cmd::Edit(Kind::Tunnel, None),
+                            cx,
+                        ))
+                    })
                     .when(valid && !reconnect, |d| {
                         d.child(
                             self.button("external", "Open in external terminal", Cmd::External, cx)
@@ -594,6 +666,49 @@ mod tests {
         args.windows(2)
             .find(|p| p[0] == flag)
             .and_then(|p| p[1].to_str())
+    }
+
+    #[test]
+    fn a_tunnel_inherits_the_same_route_but_only_binds_the_reviewed_forward() {
+        use omassh_core::tunnel::{Forward, Tunnel};
+        let db = mock::sample();
+        let rule = Tunnel {
+            host: 0,
+            kind: Forward::Local,
+            listen: "127.0.0.1".into(),
+            listen_port: 8080,
+            dest: "app".into(),
+            dest_port: 80,
+        };
+        let p = super::build(&db, 0, Some(&rule)).unwrap();
+        let interactive = plan(&db, 0).unwrap();
+        for flag in ["-l", "-i", "-J", "-p", "--"] {
+            assert_eq!(option(&p.args, flag), option(&interactive.args, flag))
+        }
+        assert_eq!(option(&p.args, "-L"), Some("127.0.0.1:8080:app:80"));
+        for arg in [
+            "-N",
+            "-T",
+            "BatchMode=yes",
+            "ExitOnForwardFailure=yes",
+            "StrictHostKeyChecking=yes",
+            "ServerAliveInterval=15",
+            "ControlPath=none",
+            "ForkAfterAuthentication=no",
+        ] {
+            assert!(p.args.iter().any(|a| a == arg));
+        }
+        assert!(
+            !p.args
+                .iter()
+                .any(|a| a == "-tt" || a == "ClearAllForwardings=yes")
+        );
+        assert!(
+            interactive
+                .args
+                .iter()
+                .any(|a| a == "ClearAllForwardings=yes")
+        );
     }
 
     #[test]

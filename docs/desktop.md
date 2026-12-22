@@ -33,7 +33,7 @@ native verification.
    under the system config directory, `omassh/omassh.db`. On macOS this is
    `~/Library/Application Support/omassh/omassh.db`. Use **Choose file**
    (Cmd/Ctrl+O) for a backup or custom `-db` file. Only select trusted files.
-2. Check the counts for new hosts, groups and credentials. Missing key files
+2. Check the counts for new hosts, groups, credentials and tunnels. Missing key files
    are listed and their paths are preserved. Resolve duplicate names, missing
    references and cycles before importing. Escape cancels the preview.
 3. Click **Import** or press Cmd/Ctrl+Enter. One SQLite transaction commits
@@ -41,9 +41,12 @@ native verification.
    ports, jump routes, key paths and credential assignments. No connections
    start. Select a host to inspect it before connecting.
 
-The helper reads bbolt without upgrading it. Your CLI database, config,
-old sessions, history, forwards and snippets remain with the CLI. Reopen
-the CLI at any time. Desktop changes are local to the desktop app.
+The helper reads bbolt without upgrading it. It copies supported local,
+remote and dynamic forwarding rules as **Stopped**. If you imported hosts
+in an earlier preview, run the import again to add their rules. History,
+snippets, unsupported rules and running CLI processes stay with the CLI.
+Check for a CLI listener on the same port before starting a desktop tunnel.
+The CLI database and config stay intact. Desktop changes are local to the app.
 
 The desktop remembers imported IDs. A repeat import adds only new IDs and
 skips earlier ones, including entries you have edited or deleted locally.
@@ -55,7 +58,7 @@ stops the import so an existing login cannot be replaced silently.
 
 `catalog.sqlite3` lives next to `settings.json` in the desktop config folder.
 On macOS that is `~/Library/Application Support/omassh-desktop`. Back it up
-with the app closed. It contains connection details, key paths and references
+with the app closed. It contains connection details, tunnel rules, key paths and references
 to passwords. Treat it as private. A backup does not include key files or
 passwords. If the database cannot be read or belongs to a newer version,
 Omassh leaves it alone. Restore a known good copy or update the app.
@@ -153,6 +156,59 @@ Port checks, switching panes and restoring sessions add no entries.
 Deleting a host removes its launches. **Clear history** asks for confirmation
 and leaves saved hosts, active sessions, scrollback and CLI history intact.
 
+## SSH tunnels
+
+Open **SSH tunnels** with Cmd/Ctrl+Shift+J or the route icon beside **SSH**.
+Press Cmd/Ctrl+N to create a rule. You can also press Cmd/Ctrl+J while
+reviewing a new SSH connection to start a draft for that host.
+
+1. Select a saved host. Use the left and right arrows to choose the direction.
+2. Enter a port such as `15432` to listen on `127.0.0.1:15432`. To specify a
+   bind address, use an IP or `localhost` with a port. Bracket IPv6 addresses
+   as in `[::1]:15432`. A non-loopback address can expose the service to
+   other machines. For remote listeners the SSH server controls the actual
+   bind address through its forwarding policy, including `GatewayPorts`.
+3. For local and remote forwarding, enter a destination with its port.
+   Press Cmd/Ctrl+S to save. Saving leaves the current connection alone.
+4. Select the rule and press Enter to review the route, credential and
+   OpenSSH client. Press Enter again to start or Escape to cancel.
+
+| Direction | Listener | Destination |
+|---|---|---|
+| Local (`-L`) | This computer | The SSH host connects to a service such as `db.internal:5432`. |
+| Remote (`-R`) | SSH host | This computer connects to a service such as `127.0.0.1:3000`. |
+| Dynamic (`-D`) | This computer | Set a SOCKS client to the listening address. The client supplies each destination. |
+
+Verify the host key in an interactive session first. Tunnels use the host's
+inherited settings and run without a terminal. Use an unlocked key, an
+agent, or a saved password for a direct login. A reviewed password launch
+allows one attempt. Use a key or agent with a jump host or proxy. Omassh
+checks `ssh -G` before launch and rejects extra configured forwards. Choose
+an SSH alias without additional listeners if this check fails.
+
+Type to filter by host, port or type. Use Up and Down to select a rule,
+Cmd/Ctrl+E to edit and Cmd/Ctrl+R to refresh. The selected row shows the
+current action and, when available, the failure reason or previous route.
+
+- **Running** means OpenSSH has authenticated and confirmed forwarding.
+  The destination service can still be offline. Quitting Omassh leaves
+  the tunnel running. Reopening checks the same background process.
+- **Changed** means the saved rule or SSH route has changed. The old
+  listener stays live until you choose **Stop** or confirm **Restart**.
+  Restart checks the new settings, stops the old process and then launches
+  the replacement. If launch fails, choose **Retry** after fixing the cause.
+  Editing `~/.ssh/config` can mark all running tunnels changed. Changes to
+  included or system config files may need a manual stop and start.
+- **Failed** keeps its reason across launches. Choose **Retry** to review
+  again or **Clear** to keep just the saved rule. For **Unavailable**,
+  refresh or stop the existing process before trying a new launch.
+- **Stop** closes the listener. Cmd/Ctrl+S in the list stops the selected
+  tunnel or clears a failure. Stopped rules stay stopped. Omassh never
+  reopens a tunnel automatically after a reboot, logout or network loss.
+
+To remove a rule, stop it or clear its failure, open the editor and choose
+the trash icon or press Cmd/Ctrl+Shift+Backspace. Confirm the deletion.
+
 ## Find in terminal
 
 Press **Cmd+F** on macOS or **Ctrl+Shift+F** on Linux and Windows in an
@@ -215,11 +271,19 @@ your machine. Closing a tab, hiding a pane and quitting all leave it live.
 
 Keep `workspace.json` private. It lives next to `catalog.sqlite3` and
 contains the layout, connection labels and random identifiers that
-authorize local reattachment. It contains no passwords, key material,
+authorize local reattachment. While tracking tunnels it also stores their
+control identifiers, previous routes, a digest of the launch settings and
+any reported failure codes. The file contains no passwords, key material,
 commands or terminal output. Copying the file to another profile does
 not transfer sessions. Omassh replaces it atomically and leaves unreadable
 or newer layouts alone. If a warning appears, close any second instance,
 check folder permissions and keep the original file for recovery.
+
+A catalog with saved tunnel rules requires a version 2 reader. The workspace
+also requires version 2 while it tracks live or failed tunnels. To try an
+older preview, use a separate profile or a backup from before you added
+tunnels. Both files return to version 1 after you stop or clear all tunnels
+and remove their saved rules.
 
 ## Check OpenSSH
 
@@ -281,6 +345,10 @@ shows the focused pane until there is room again.
 | Check port during review | P | P |
 | External terminal during new connection review | Cmd+E | Ctrl+E |
 | Connection history | Cmd+Y | Ctrl+Shift+Y |
+| SSH tunnels | Cmd+Shift+J | Ctrl+Shift+J |
+| New tunnel during new connection review | Cmd+J | Ctrl+J |
+| New, edit or refresh in the tunnel list | Cmd+N, E or R | Ctrl+N, E or R |
+| Stop or clear in the tunnel list | Cmd+S | Ctrl+S |
 | Review clearing history in the picker | Cmd+Shift+Backspace | Ctrl+Shift+Backspace |
 | Copy or paste in SSH | Cmd+C or Cmd+V | Ctrl+Shift+C or Ctrl+Shift+V |
 | New SSH session | Cmd+T | Ctrl+Shift+T |
@@ -395,7 +463,8 @@ alias that changes the prompt, use **Connect** and sign in manually.
 
 Deleting a credential clears its direct assignments. Deleting a group moves
 its direct hosts and subgroups up one level. To delete a host, remove it
-from saved jump routes and close its sessions, including detached ones.
+from saved jump routes and tunnel rules and close its sessions, including
+detached ones. Stop any tunnel still running through the old host.
 
 ## Preferences and tests
 
@@ -406,7 +475,7 @@ Set `OMASSH_APP_HOME` to isolate preferences and saved connections.
 An unreadable file is left intact and the footer reports temporary settings.
 
 ```sh
-go test ./hack/desktop-import
+go test ./hack/desktop-import ./hack/desktop-loopback
 cargo fmt --all --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -420,10 +489,14 @@ database created by the real CLI writer. The password suite also launches
 the real background process, drops the first view, checks output written
 while detached and compares the remote PID and a shell variable after
 reattachment. It checks explicit termination and recovery of exit status.
+The tunnel suite passes real traffic through local, remote and SOCKS5
+listeners, restores control from a saved identifier and tests port release,
+occupied ports, failed authentication and disconnection.
 
 ```sh
 cargo test --locked -p omassh-core the_go_writer -- --ignored
 cargo test --locked -p omassh-app --test password -- --ignored
+cargo test --locked -p omassh-app --test tunnels -- --ignored
 ```
 
 The regular suite uses temporary executables for discovery. On macOS or
@@ -478,3 +551,8 @@ resized snapshot followed by ordered live output. The GPUI view paints a
 local copy of the grid. Terminal find uses the pinned Ghostty search API.
 See the [terminal attribution](../crates/omassh-terminal/NOTICE).
 Session names, unread markers and the find bar live in `sessions.rs`.
+`omassh-core/src/tunnel.rs` validates forwarding rules. The app manages
+reviews and lifecycle in `tunnel_ui.rs` and `tunnels.rs`. Each tunnel has
+a dedicated OpenSSH process managed by `holder/tunnel.rs`. It accepts
+authenticated status and stop requests and retains only a failure code
+from OpenSSH diagnostics.

@@ -43,6 +43,7 @@ impl Shell {
                 | Overlay::Diagnostics
                 | Overlay::Review(..)
                 | Overlay::Recover(_)
+                | Overlay::TunnelReview(_)
                 | Overlay::ClearHistory
                 | Overlay::Disconnect(_),
             ) => None,
@@ -99,6 +100,17 @@ impl Shell {
             }
             return;
         }
+        if let Some(TunnelReview(id)) = self.overlay {
+            match key {
+                "escape" => self.dispatch(Dismiss, cx),
+                "enter" => self.dispatch(TunnelStart(id), cx),
+                "e" if m.secondary(cx) => self.dispatch(Edit(Kind::Tunnel, Some(id)), cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.overlay == Some(ClearHistory) {
             match key {
                 "escape" => self.dispatch(Show(History), cx),
@@ -129,6 +141,9 @@ impl Shell {
         }
         if let Some(dialog @ (Review(..) | Recover(_) | Disconnect(_))) = self.overlay {
             match (key, dialog) {
+                ("j", Review(..)) if m.secondary(cx) && !self.demo() => {
+                    self.dispatch(Edit(Kind::Tunnel, None), cx)
+                }
                 ("p", Review(..) | Recover(_)) if !m.secondary(cx) => self.dispatch(Probe, cx),
                 ("e", Review(..)) if m.secondary(cx) => self.dispatch(External, cx),
                 ("enter", Review(..) | Recover(_)) if m.secondary(cx) => {
@@ -169,6 +184,25 @@ impl Shell {
             return;
         }
         let command = match key {
+            "j" if shortcut && m.shift && !self.demo() => Some(Show(Tunnels)),
+            "n" if self.overlay == Some(Tunnels) && m.secondary(cx) => Some(Edit(
+                if self.ws.catalog.hosts.is_empty() {
+                    Kind::Host
+                } else {
+                    Kind::Tunnel
+                },
+                None,
+            )),
+            "e" if self.overlay == Some(Tunnels) && m.secondary(cx) => self
+                .tunnel_ids()
+                .get(self.choice)
+                .map(|id| Edit(Kind::Tunnel, Some(*id))),
+            "r" if self.overlay == Some(Tunnels) && m.secondary(cx) => Some(RefreshTunnels),
+            "s" if self.overlay == Some(Tunnels) && m.secondary(cx) => self
+                .tunnel_ids()
+                .get(self.choice)
+                .filter(|id| self.held_tunnel(**id).is_some())
+                .map(|id| TunnelStop(*id)),
             "enter" if renaming => {
                 if let Some(Rename(id)) = self.overlay {
                     Some(SaveName(id))

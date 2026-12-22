@@ -235,10 +235,29 @@ fn the_go_writer_migrates_to_sqlite_without_touching_the_original_file() {
     let (mut db, base) = Store::open(dir.path()).unwrap();
     let plan = migration::read(&helper, &path, &base, Some(dir.path())).unwrap();
     assert_eq!(plan.additions, [5, 3, 3]);
+    assert_eq!(plan.tunnels, 3);
+    assert_eq!(plan.remaining, 1);
     assert_eq!(plan.missing, ["~/.ssh/omassh_fixture_key"]);
     let mut data = plan.candidate.unwrap();
     db.save(&mut data, None, &Keychain::default()).unwrap();
     let (_, data) = Store::open(dir.path()).unwrap();
+    assert_eq!(data.tunnels.len(), 3);
+    let specs: Vec<_> = data
+        .tunnels
+        .values()
+        .map(|rule| rule.spec().unwrap())
+        .collect();
+    assert!(specs.contains(&"127.0.0.1:15432:db.internal:5432".to_owned()));
+    assert!(specs.contains(&"127.0.0.1:8000:[::1]:8080".to_owned()));
+    assert!(specs.contains(&"[::1]:1080".to_owned()));
+    let mut edited = data.clone();
+    let tunnel = *edited.tunnels.keys().next().unwrap();
+    let parent = edited.tunnels[&tunnel].host;
+    assert!(edited.remove(Kind::Host, parent).is_err());
+    edited.remove(Kind::Tunnel, tunnel).unwrap();
+    let again = migration::read(&helper, &path, &edited, Some(dir.path())).unwrap();
+    assert_eq!(again.tunnels, 0);
+    assert!(again.candidate.is_none());
     let host = &data.hosts[&data.named(Kind::Host, "web-01").unwrap()];
     let r = data.resolve(&host.profile);
     assert_eq!(r.user.text, "deploy");
@@ -252,6 +271,66 @@ fn the_go_writer_migrates_to_sqlite_without_touching_the_original_file() {
     assert_eq!(original, fs::read(path).unwrap());
     let bytes = fs::read(dir.path().join("catalog.sqlite3")).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("private snippet body"));
+}
+
+#[test]
+fn importing_tunnels_into_an_existing_catalog_links_by_cli_id() {
+    let original = preview(SOURCE, &Catalog::default(), None)
+        .unwrap()
+        .candidate
+        .unwrap();
+    let mut input: serde_json::Value = serde_json::from_slice(SOURCE).unwrap();
+    input["forwards"] = 3.into();
+    input["tunnels"] = serde_json::json!([
+        {"id":"one","host_id":"a","kind":"dynamic","listen_port":1080},
+        {"id":"two","host_id":"a","kind":"other","listen_port":9000},
+        {"id":"three","host_id":"missing","kind":"dynamic","listen_port":8080},
+    ]);
+    let result = preview(&serde_json::to_vec(&input).unwrap(), &original, None).unwrap();
+    assert_eq!(result.tunnels, 1);
+    assert_eq!(result.remaining, 5);
+    let data = result.candidate.unwrap();
+    let rule = data.tunnels.values().next().unwrap();
+    assert_eq!(rule.host, original.named(Kind::Host, "web").unwrap());
+    assert_eq!(rule.listen_text(), "127.0.0.1:1080");
+}
+
+#[test]
+fn only_catalogs_with_tunnel_records_require_a_v2_reader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut store, _) = Store::open(tmp.path()).unwrap();
+    let sqlite = rusqlite::Connection::open(tmp.path().join("catalog.sqlite3")).unwrap();
+    let version = || {
+        sqlite
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let mut data = preview(SOURCE, &Catalog::default(), None)
+        .unwrap()
+        .candidate
+        .unwrap();
+    let vault = Keychain::default();
+    store.save(&mut data, None, &vault).unwrap();
+    assert_eq!(version(), 1);
+    let id = data.allocate();
+    data.tunnels.insert(
+        id,
+        omassh_core::tunnel::Tunnel {
+            host: data.named(Kind::Host, "web").unwrap(),
+            kind: omassh_core::tunnel::Forward::Dynamic,
+            listen: "127.0.0.1".into(),
+            listen_port: 1080,
+            dest: String::new(),
+            dest_port: 0,
+        },
+    );
+    store.save(&mut data, None, &vault).unwrap();
+    assert_eq!(version(), 2);
+    let (mut store, mut data) = Store::open(tmp.path()).unwrap();
+    data.remove(Kind::Tunnel, id).unwrap();
+    store.save(&mut data, None, &vault).unwrap();
+    assert_eq!(version(), 1);
+    assert!(Store::open(tmp.path()).unwrap().1 == data);
 }
 
 #[test]

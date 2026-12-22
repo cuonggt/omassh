@@ -16,6 +16,8 @@ mod resume;
 mod sessions;
 use omassh_terminal::holder::State;
 mod theme;
+mod tunnel_ui;
+mod tunnels;
 mod ui;
 mod workspace;
 use catalog::Kind;
@@ -32,6 +34,8 @@ actions!(omassh, [Quit]);
 enum Overlay {
     Hosts,
     New,
+    Tunnels,
+    TunnelReview(Id),
     History,
     ClearHistory,
     Commands,
@@ -55,6 +59,10 @@ enum Cmd {
     Probe,
     External,
     ConfirmConnect,
+    SelectTunnel(Id),
+    TunnelStart(Id),
+    TunnelStop(Id),
+    RefreshTunnels,
     EraseHistory,
     Step(omassh_terminal::Direction),
     SaveName(Id),
@@ -108,6 +116,7 @@ struct Shell {
     ws: Workspace,
     database: library::Database,
     history: Vec<omassh_core::store::Launch>,
+    tunnels: tunnels::Runtime,
     checking: Option<Task<()>>,
     reachability: Option<probe::Status>,
     handing_off: bool,
@@ -170,6 +179,7 @@ impl Shell {
             ending: Default::default(),
             import: Default::default(),
             history: vec![],
+            tunnels: Default::default(),
             checking: None,
             reachability: None,
             handing_off: false,
@@ -205,6 +215,7 @@ impl Shell {
         };
         shell.restore_workspace(cx);
         shell.load_history();
+        shell.watch_tunnels(cx);
         cx.observe_window_activation(window, |s, w, cx| {
             s.window_active = w.is_window_active();
             if s.window_active {
@@ -261,6 +272,22 @@ impl Shell {
         }
         if self.keygen.is_some() {
             return self.keygen_action(cmd, cx);
+        }
+        if let SelectTunnel(id) = cmd {
+            if self.overlay == Some(Overlay::Tunnels)
+                && let Some(index) = self.tunnel_ids().iter().position(|key| *key == id)
+            {
+                self.choice = index;
+                self.connect_error = None;
+                cx.notify();
+            }
+            return;
+        }
+        if let TunnelStart(id) | TunnelStop(id) = cmd {
+            return self.change_tunnel(id, matches!(cmd, TunnelStart(_)), cx);
+        }
+        if cmd == RefreshTunnels {
+            return self.watch_tunnels(cx);
         }
         self.key_task = None;
         if cmd == Probe {
@@ -332,8 +359,9 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            CopyPublicKey | External | Probe | SavedLogin | ChooseDatabase | ApplyImport
-            | Step(_) | SaveName(_) => unreachable!(),
+            SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey
+            | External | Probe | SavedLogin | ChooseDatabase | ApplyImport | Step(_)
+            | SaveName(_) => unreachable!(),
             EraseHistory => self.erase_history(previous),
             ConfirmConnect => {
                 if let Some((host, axis, replace)) = self.review_target(previous)
@@ -348,6 +376,14 @@ impl Shell {
                 self.check_ssh(cx);
             }
             Show(o) => {
+                if o == Overlay::Tunnels {
+                    self.watch_tunnels(cx);
+                }
+                if let Overlay::TunnelReview(id) = o
+                    && !self.ws.catalog.tunnels.contains_key(&id)
+                {
+                    return;
+                }
                 if matches!(o, Overlay::Diagnostics | Overlay::Import) {
                     self.return_to = previous.filter(|p| *p == Overlay::Settings);
                 }
@@ -372,6 +408,9 @@ impl Shell {
                 self.overlay = Some(o);
                 self.picker.scroll_to_item(0);
             }
+            Dismiss if matches!(previous, Some(Overlay::TunnelReview(_))) => {
+                self.overlay = Some(Overlay::Tunnels)
+            }
             Dismiss => {
                 if matches!(
                     previous,
@@ -383,8 +422,25 @@ impl Shell {
             }
             Form(_) => unreachable!(),
             Edit(kind, id) => {
-                self.return_to = previous.filter(|o| *o == Overlay::Credentials);
-                self.editor = Some(Editor::new(&self.ws.catalog, kind, id));
+                self.return_to = if kind == Kind::Tunnel {
+                    Some(Overlay::Tunnels)
+                } else {
+                    previous.filter(|o| matches!(o, Overlay::Credentials | Overlay::Tunnels))
+                };
+                let mut editor = Editor::new(&self.ws.catalog, kind, id);
+                if kind == Kind::Tunnel && id.is_none() {
+                    let host = self
+                        .review_target(previous)
+                        .map(|r| r.0)
+                        .or_else(|| self.ws.host())
+                        .or_else(|| self.ws.catalog.hosts.keys().next().copied());
+                    if let Some(h) = host.and_then(|id| self.ws.catalog.hosts.get(&id)) {
+                        editor.values.insert(Field::TunnelHost, h.name.clone());
+                        editor.focus_on(Field::TunnelHost);
+                        editor.selection.anchor = 0;
+                    }
+                }
+                self.editor = Some(editor);
                 self.overlay = Some(Overlay::Editor);
                 self.form_scroll.scroll_to_item(0);
             }
@@ -514,6 +570,8 @@ impl Shell {
                 );
             }
             add("New credential", "", I::Plus, Edit(Kind::Credential, None));
+        } else if self.overlay == Some(Tunnels) {
+            return self.tunnel_choices();
         } else if self.overlay == Some(History) {
             return self.history_choices();
         } else if self.overlay == Some(Sessions) {
@@ -579,6 +637,15 @@ impl Shell {
                 Show(Diagnostics),
             );
             if !self.demo() {
+                add(
+                    "SSH tunnels",
+                    key("⇧ ⌘ J", "Ctrl Shift J"),
+                    I::Route,
+                    Show(Tunnels),
+                );
+                if !data.hosts.is_empty() {
+                    add("New tunnel", "", I::Plus, Edit(Kind::Tunnel, None));
+                }
                 add(
                     "Connection history",
                     key("⌘ Y", "Ctrl Shift Y"),

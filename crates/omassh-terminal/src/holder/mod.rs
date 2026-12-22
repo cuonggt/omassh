@@ -3,8 +3,10 @@
 //! output or authentication answers are persisted.
 mod client;
 mod server;
+mod tunnel;
 pub use client::State;
 pub(crate) use client::{Link, Reader};
+pub use tunnel::{Failure, TunnelState};
 
 use crate::{Theme, askpass::Password};
 use anyhow::{Context, Result, ensure};
@@ -53,7 +55,7 @@ pub struct Endpoint(Uuid);
 struct Start {
     endpoint: Endpoint,
     profile: PathBuf,
-    theme: Theme,
+    theme: Option<Theme>,
     login: Option<String>,
 }
 
@@ -106,6 +108,29 @@ impl Endpoint {
         args: &[OsString],
         password: Option<Password>,
         theme: Theme,
+    ) -> Result<()> {
+        self.spawn(profile, executable, program, args, password, Some(theme))
+    }
+
+    pub fn launch_tunnel(
+        &self,
+        profile: &Path,
+        executable: &Path,
+        program: &Path,
+        args: &[OsString],
+        password: Option<Password>,
+    ) -> Result<()> {
+        self.spawn(profile, executable, program, args, password, None)
+    }
+
+    fn spawn(
+        &self,
+        profile: &Path,
+        executable: &Path,
+        program: &Path,
+        args: &[OsString],
+        password: Option<Password>,
+        theme: Option<Theme>,
     ) -> Result<()> {
         ensure!(program.is_absolute(), "Expected absolute path");
         ensure!(
@@ -226,7 +251,7 @@ impl Endpoint {
     pub fn forget(&self, profile: &Path) {
         let dir = self.dir(profile);
         if private(&dir).is_ok() {
-            for name in ["pty", "exit"] {
+            for name in ["pty", "exit", "result"] {
                 let _ = fs::remove_file(dir.join(name));
             }
             let _ = fs::remove_dir(dir);
@@ -334,14 +359,12 @@ pub fn run_if_requested() {
         drop(pipe);
         let dir = init.endpoint.dir(&init.profile);
         private(&dir)?;
-        let result = server::run(
-            &dir,
-            init.endpoint,
-            &program,
-            &args.collect::<Vec<_>>(),
-            password,
-            init.theme,
-        );
+        let args = args.collect::<Vec<_>>();
+        let result = if let Some(theme) = init.theme {
+            server::run(&dir, init.endpoint, &program, &args, password, theme)
+        } else {
+            tunnel::run(&dir, init.endpoint, &program, &args, password)
+        };
         if result.is_err() {
             let _ = fs::write(dir.join("exit"), b"null");
         }

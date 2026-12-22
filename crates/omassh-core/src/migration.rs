@@ -15,6 +15,8 @@ struct Snapshot {
     groups: Vec<Record>,
     credentials: Vec<Record>,
     forwards: usize,
+    #[serde(default)]
+    tunnels: Vec<serde_json::Value>,
     snippets: usize,
     history: usize,
 }
@@ -44,7 +46,22 @@ struct Record {
     kind: Option<Method>,
 }
 
+#[derive(Deserialize)]
+struct LegacyTunnel {
+    id: String,
+    host_id: String,
+    kind: crate::tunnel::Forward,
+    #[serde(default)]
+    listen: String,
+    listen_port: u16,
+    #[serde(default)]
+    dest: String,
+    #[serde(default)]
+    dest_port: u16,
+}
+
 pub struct Preview {
+    pub tunnels: usize,
     pub additions: [usize; 3],
     pub skipped: usize,
     pub remaining: usize,
@@ -90,6 +107,7 @@ pub fn preview(json: &[u8], base: &Catalog, home: Option<&Path>) -> Result<Previ
     }
     let mut plan = Preview {
         additions: [0; 3],
+        tunnels: 0,
         skipped: 0,
         remaining: source.forwards + source.snippets + source.history,
         missing: vec![],
@@ -158,7 +176,7 @@ pub fn preview(json: &[u8], base: &Catalog, home: Option<&Path>) -> Result<Previ
         }
     }
     plan.missing.sort();
-    if !plan.conflicts.is_empty() || new.is_empty() {
+    if !plan.conflicts.is_empty() {
         return Ok(plan);
     }
     for (kind, id, r) in new {
@@ -234,6 +252,52 @@ pub fn preview(json: &[u8], base: &Catalog, home: Option<&Path>) -> Result<Previ
                 },
             );
         }
+    }
+    for value in source.tunnels {
+        // Older or newer CLI variants can still supply a valid host catalog.
+        // Keep unsupported rules in the remaining count and in the CLI.
+        let Ok(record) = serde_json::from_value::<LegacyTunnel>(value) else {
+            continue;
+        };
+        let token = key(Kind::Tunnel, &record.id);
+        if record.id.is_empty() || !seen.insert(token.clone()) {
+            return Err(INVALID);
+        }
+        if base.imported.contains_key(&token) {
+            plan.skipped += 1;
+            plan.remaining = plan.remaining.saturating_sub(1);
+            continue;
+        }
+        let host_key = key(Kind::Host, &record.host_id);
+        let Some(&host) = data.imported.get(&host_key) else {
+            continue;
+        };
+        if !seen.contains(&host_key) || !data.hosts.contains_key(&host) {
+            continue;
+        }
+        let rule = crate::tunnel::Tunnel {
+            host,
+            kind: record.kind,
+            listen: if record.listen.is_empty() {
+                "127.0.0.1".into()
+            } else {
+                record.listen
+            },
+            listen_port: record.listen_port,
+            dest: record.dest,
+            dest_port: record.dest_port,
+        };
+        if rule.spec().is_none() {
+            continue;
+        }
+        let id = data.allocate();
+        data.imported.insert(token, id);
+        data.tunnels.insert(id, rule);
+        plan.tunnels += 1;
+        plan.remaining = plan.remaining.saturating_sub(1);
+    }
+    if plan.additions == [0; 3] && plan.tunnels == 0 {
+        return Ok(plan);
     }
     data.validate()?;
     plan.candidate = Some(data);

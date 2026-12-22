@@ -2,6 +2,7 @@
 use super::*;
 use crate::catalog::{Method, Resolved};
 use crate::theme::*;
+use omassh_core::tunnel::Forward;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormAction {
@@ -13,6 +14,7 @@ pub enum FormAction {
     Toggle(Field),
     Choose(usize),
     Method(Method),
+    Forward(Forward),
     Delete,
     Confirm,
 }
@@ -65,6 +67,23 @@ impl Shell {
             Delete => {
                 e.picker = None;
                 e.deleting = true;
+                if e.kind == Kind::Tunnel
+                    && e.id.is_some_and(|id| {
+                        self.resume
+                            .as_ref()
+                            .is_some_and(|w| w.tunnels.contains_key(&id))
+                    })
+                {
+                    e.blocked = Some("Stop the tunnel or clear its failure before deleting it.");
+                }
+                if e.kind == Kind::Host
+                    && self
+                        .resume
+                        .as_ref()
+                        .is_some_and(|file| file.tunnels.values().any(|h| Some(h.host) == e.id))
+                {
+                    e.blocked = Some("Stop or clear this host’s tunnels before deleting it.");
+                }
                 if e.kind == Kind::Host && self.ws.sessions.values().any(|s| Some(s.host) == e.id) {
                     e.blocked = Some("End this host’s sessions before deleting it.");
                 }
@@ -111,6 +130,11 @@ impl Shell {
                 }
             }
             Choose(i) => e.choose(data, i),
+            Forward(kind) => {
+                e.forward = kind;
+                e.errors.remove(&Field::Destination);
+                e.focus_on(Field::Method);
+            }
             Method(method) => e.set_method(method),
         }
         self.revalidate();
@@ -170,11 +194,14 @@ impl Shell {
         } else if field == Field::Method
             && matches!(key, "left" | "right" | "up" | "down" | "space")
         {
-            let index = catalog::Method::ALL
-                .iter()
-                .position(|v| *v == e.method)
-                .unwrap();
-            Method(catalog::Method::ALL[workspace::wrap(index, 3, matches!(key, "left" | "up"))])
+            let next = |index| workspace::wrap(index, 3, matches!(key, "left" | "up"));
+            if e.kind == Kind::Tunnel {
+                let all = omassh_core::tunnel::Forward::ALL;
+                Forward(all[next(all.iter().position(|v| *v == e.forward).unwrap())])
+            } else {
+                let all = catalog::Method::ALL;
+                Method(all[next(all.iter().position(|v| *v == e.method).unwrap())])
+            }
         } else if field.offers_choices() && matches!(key, "down" | "up") {
             if let Some(i) = e.picker {
                 let count = e.choices(&self.ws.catalog).len();
@@ -389,10 +416,16 @@ impl Shell {
         }
         match f {
             Name => match e.kind {
+                Kind::Tunnel => "Tunnel",
                 Kind::Host => "web-03",
                 Kind::Group => "Infrastructure",
                 Kind::Credential => "Release engineer",
             },
+            TunnelHost => "Choose a saved host",
+            Listen if e.forward == Forward::Dynamic => "1080",
+            Listen => "5432 or 127.0.0.1:5432",
+            Destination if e.forward == Forward::Remote => "localhost:3000",
+            Destination => "db.internal:5432",
             Address => "Hostname or IP address",
             Port => "22",
             Group if e.kind == Kind::Group => "Top level",
@@ -447,8 +480,10 @@ impl Shell {
                 c.muted
             }))
             .child(label);
-        if f == Field::Name
-            || f == Field::Address
+        if matches!(
+            f,
+            Field::Name | Field::Listen | Field::Destination | Field::TunnelHost
+        ) || f == Field::Address
             || e.kind == Kind::Credential
                 && (f == Field::Key
                     || f == Field::User && e.method != Method::Key
@@ -516,24 +551,25 @@ impl Shell {
                 .border_1()
                 .border_color(rgb(accent))
                 .rounded(px(7.));
-            for method in Method::ALL {
-                let picked = method == e.method;
+            for index in 0..3 {
+                let (label, picked, action) = if e.kind == Kind::Tunnel {
+                    let f = Forward::ALL[index];
+                    (f.label(), e.forward == f, FormAction::Forward(f))
+                } else {
+                    let m = Method::ALL[index];
+                    (m.label(), e.method == m, FormAction::Method(m))
+                };
                 selector = selector.child(
-                    self.button(
-                        method.label(),
-                        method.label(),
-                        Cmd::Form(FormAction::Method(method)),
-                        cx,
-                    )
-                    .flex_1()
-                    .h_full()
-                    .justify_center()
-                    .text_size(px(12.))
-                    .text_color(rgb(if picked { c.blue } else { c.muted }))
-                    .when(picked, |d| {
-                        d.bg(rgb(c.selected)).font_weight(FontWeight::MEDIUM)
-                    })
-                    .child(method.label()),
+                    self.button(label, label, Cmd::Form(action), cx)
+                        .flex_1()
+                        .h_full()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .text_color(rgb(if picked { c.blue } else { c.muted }))
+                        .when(picked, |d| {
+                            d.bg(rgb(c.selected)).font_weight(FontWeight::MEDIUM)
+                        })
+                        .child(label),
                 );
             }
             return field.child(selector);
@@ -749,7 +785,32 @@ impl Shell {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(if compact { 6. } else { 14. }));
-        if e.kind == Kind::Credential {
+        if e.kind == Kind::Tunnel {
+            details = details
+                .child(heading("TUNNEL PREVIEW"))
+                .child(note(e.forward.explanation().into()));
+            if let Ok(rule) = e.tunnel(data) {
+                details = details
+                    .child(self.preview_row(
+                        Icon::Server,
+                        "Via",
+                        &data.hosts[&rule.host].name,
+                        None,
+                    ))
+                    .child(self.preview_row(Icon::Route, "Listen", &rule.listen_text(), None))
+                    .child(self.preview_row(Icon::Right, "Destination", &rule.destination(), None));
+                if rule.exposed() {
+                    details = details.child(
+                        div()
+                            .text_color(rgb(c.amber))
+                            .child("Other machines may reach this port."),
+                    );
+                }
+            }
+            return pane.child(details).child(note(
+                "Save the rule first. Start or restart it from Tunnels.".into(),
+            ));
+        } else if e.kind == Kind::Credential {
             let mut refs = Vec::new();
             if let Some(id) = e.id {
                 refs.extend(
@@ -906,6 +967,14 @@ impl Shell {
         let id = e.id.unwrap();
         let data = &self.ws.catalog;
         let (name, explanation) = match e.kind {
+            Kind::Tunnel => (
+                &data.hosts[&data.tunnels[&id].host].name,
+                format!(
+                    "Remove the {} rule for {}.",
+                    data.tunnels[&id].kind.label(),
+                    data.tunnels[&id].route()
+                ),
+            ),
             Kind::Host => (
                 &data.hosts[&id].name,
                 "Remove this host from this device.".to_owned(),
@@ -1005,6 +1074,7 @@ impl Shell {
             .border_color(rgb(c.line))
             .child(
                 icon(match e.kind {
+                    Kind::Tunnel => Icon::Route,
                     Kind::Host => Icon::Server,
                     Kind::Group => Icon::Folder,
                     Kind::Credential => Icon::Key,
@@ -1047,7 +1117,7 @@ impl Shell {
         let max_height: f32 = match e.kind {
             Kind::Host => 450.,
             Kind::Group => 438.,
-            Kind::Credential => 334.,
+            Kind::Credential | Kind::Tunnel => 334.,
         };
         let extra = e
             .rows()

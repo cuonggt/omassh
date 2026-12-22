@@ -233,6 +233,12 @@ impl Shell {
         }
         self.checkpoint();
         self.dispatch(Cmd::Dismiss, cx);
+        if self.overlay == Some(Overlay::Tunnels)
+            && let Some(id) = edit
+        {
+            self.choice = self.tunnel_ids().iter().position(|i| *i == id).unwrap_or(0);
+            self.picker.scroll_to_item(self.choice);
+        }
     }
 
     pub fn import_dialog(&self, cx: &mut Context<Self>) -> Div {
@@ -381,10 +387,16 @@ impl Shell {
                     c.muted,
                 ));
             }
+            if p.tunnels > 0 {
+                notes = notes.child(line(
+                    format!("{} tunnel rules · Imported stopped", p.tunnels),
+                    c.blue,
+                ));
+            }
             if p.remaining > 0 {
                 notes = notes.child(line(
                     format!(
-                        "History, forwards and snippets stay in the CLI · {}",
+                        "History, unsupported rules and snippets stay in the CLI · {}",
                         p.remaining
                     ),
                     c.muted,
