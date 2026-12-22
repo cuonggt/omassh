@@ -209,6 +209,73 @@ current action and, when available, the failure reason or previous route.
 To remove a rule, stop it or clear its failure, open the editor and choose
 the trash icon or press Cmd/Ctrl+Shift+Backspace. Confirm the deletion.
 
+## Files and transfers
+
+Press **Cmd+Shift+U** on macOS or **Ctrl+Shift+U** elsewhere, or click the
+folder next to **SSH**. The first time, Files offers the active terminal's
+host or opens a host picker. Use **Browse files on a host** in the command
+palette to pick another host. You can also press **Cmd/Ctrl+U** while
+reviewing a new SSH connection.
+
+Review the destination, jump route, authentication method and OpenSSH
+client. Choose **Open files** to start a separate SFTP connection. The
+terminal stays connected. Files docks to its right when there is room.
+In smaller windows Files takes the work area. Escape hides it and returns
+focus to the shell. Transfers keep running while the panel is hidden.
+Use the footer indicator or the shortcut to return to the same browser.
+
+### Copy files or folders
+
+1. Navigate the **Local** and **Remote** panes to the source and
+   destination folders. They start in your local home directory and the
+   server's SFTP working directory. Double-click a folder or press Enter.
+2. Select a local item and choose **Upload**, or a remote item and choose
+   **Download**. Press **C** for either direction. Each job keeps its
+   original paths as you browse. The queue runs one job at a time.
+3. If the name is taken, review both paths. **Replace** overwrites a file.
+   **Merge** copies a folder tree, replaces files with matching names and
+   keeps unrelated items. Press Cmd/Ctrl+Enter to confirm or Escape to skip
+   this job. An ordinary Enter cannot approve an overwrite.
+4. Check **Transfers** for the current file, bytes copied, skipped items
+   and failures. Click the square to cancel or **Retry** to put a failed or
+   cancelled job at the back of the queue. Retry starts over and asks again
+   before replacing anything.
+
+| In Files | Action |
+|---|---|
+| Tab or Left / Right | Switch between local and remote |
+| Up / Down or K / J | Select an item |
+| Enter / Backspace | Enter a folder or go to its parent |
+| Home / R | Return home or reload the active folder |
+| C | Queue an upload or download |
+| Q | Move between the queue and the files |
+| X | Cancel the selected transfer |
+| R or Enter in the queue | Retry the selected failed or cancelled transfer |
+| Esc | Cancel an overwrite review or hide Files |
+
+Each file is written to a unique temporary sibling and published with a
+rename after the write finishes. Replacing a remote file requires the
+server's `posix-rename@openssh.com` extension. If the extension is missing,
+Omassh leaves the original alone. Cancelling a folder copy keeps files that
+already landed. Links and special files are skipped during recursion.
+Names containing path separators or control characters are excluded.
+
+The **Disconnect Files** button closes the file connection independently
+of the terminal. Finish or cancel pending work first. Only one host's file
+browser is open at a time. Switching routes clears the old queue. Quitting
+the app stops transfers and discards the queue. A sudden network loss can
+leave a hidden `.omassh-*.part` file on the server. Reconnect to the same
+route to inspect the destination before retrying an interrupted transfer.
+Omassh never resumes a transfer automatically.
+
+### How Files connects
+
+The selected OpenSSH executable runs the `sftp` subsystem without a PTY
+or configured port forwards. Verify a new host key in an interactive
+session first. Use an unlocked key or agent for a jump host or proxy.
+A direct connection can use a saved password through the one-use helper.
+Check that the server enables SFTP if a shell works but Files cannot open.
+
 ## Find in terminal
 
 Press **Cmd+F** on macOS or **Ctrl+Shift+F** on Linux and Windows in an
@@ -346,6 +413,8 @@ shows the focused pane until there is room again.
 | External terminal during new connection review | Cmd+E | Ctrl+E |
 | Connection history | Cmd+Y | Ctrl+Shift+Y |
 | SSH tunnels | Cmd+Shift+J | Ctrl+Shift+J |
+| Files and transfers | Cmd+Shift+U | Ctrl+Shift+U |
+| Browse files during new connection review | Cmd+U | Ctrl+U |
 | New tunnel during new connection review | Cmd+J | Ctrl+J |
 | New, edit or refresh in the tunnel list | Cmd+N, E or R | Ctrl+N, E or R |
 | Stop or clear in the tunnel list | Cmd+S | Ctrl+S |
@@ -465,6 +534,7 @@ Deleting a credential clears its direct assignments. Deleting a group moves
 its direct hosts and subgroups up one level. To delete a host, remove it
 from saved jump routes and tunnel rules and close its sessions, including
 detached ones. Stop any tunnel still running through the old host.
+Disconnect Files if it is browsing that host.
 
 ## Preferences and tests
 
@@ -491,12 +561,16 @@ while detached and compares the remote PID and a shell variable after
 reattachment. It checks explicit termination and recovery of exit status.
 The tunnel suite passes real traffic through local, remote and SOCKS5
 listeners, restores control from a saved identifier and tests port release,
-occupied ports, failed authentication and disconnection.
+occupied ports, failed authentication and disconnection. The SFTP test
+uses the real OpenSSH client and an in-memory filesystem on the private
+Go server. It checks both directions, nested folders, merges, cancellation,
+replacement, reconnection and shutdown.
 
 ```sh
 cargo test --locked -p omassh-core the_go_writer -- --ignored
 cargo test --locked -p omassh-app --test password -- --ignored
 cargo test --locked -p omassh-app --test tunnels -- --ignored
+cargo test --locked -p omassh-app loopback_sftp -- --ignored
 ```
 
 The regular suite uses temporary executables for discovery. On macOS or
@@ -556,3 +630,9 @@ reviews and lifecycle in `tunnel_ui.rs` and `tunnels.rs`. Each tunnel has
 a dedicated OpenSSH process managed by `holder/tunnel.rs`. It accepts
 authenticated status and stop requests and retains only a failure code
 from OpenSSH diagnostics.
+
+The desktop file browser lives in `omassh-app/src/files`. The GPUI view
+and keyboard controller share a queue in `queue.rs`. A dedicated worker
+runs [russh-sftp](https://github.com/AspectUnk/russh-sftp) over OpenSSH
+standard streams. `fs.rs` handles local and remote paths, and `transfer.rs`
+handles recursive copies, progress, cancellation and publication.

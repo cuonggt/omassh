@@ -4,6 +4,7 @@ mod connect;
 mod diagnostics;
 mod editor;
 mod external;
+mod files;
 mod form;
 mod history;
 mod input;
@@ -36,6 +37,9 @@ enum Overlay {
     New,
     Tunnels,
     TunnelReview(Id),
+    Files,
+    FileReview(Id),
+    FileHosts,
     History,
     ClearHistory,
     Commands,
@@ -63,6 +67,7 @@ enum Cmd {
     TunnelStart(Id),
     TunnelStop(Id),
     RefreshTunnels,
+    File(files::Action),
     EraseHistory,
     Step(omassh_terminal::Direction),
     SaveName(Id),
@@ -117,6 +122,7 @@ struct Shell {
     database: library::Database,
     history: Vec<omassh_core::store::Launch>,
     tunnels: tunnels::Runtime,
+    files: Option<files::Browser>,
     checking: Option<Task<()>>,
     reachability: Option<probe::Status>,
     handing_off: bool,
@@ -180,6 +186,7 @@ impl Shell {
             import: Default::default(),
             history: vec![],
             tunnels: Default::default(),
+            files: None,
             checking: None,
             reachability: None,
             handing_off: false,
@@ -242,7 +249,20 @@ impl Shell {
             });
             cx.on_app_quit(|s, _| {
                 s.save_workspace_on_close();
-                std::future::ready(())
+                let closed = s.files.as_ref().map(files::Browser::shutdown);
+                async move {
+                    if let Some(closed) = closed {
+                        futures_lite::future::or(
+                            async {
+                                let _ = closed.recv().await;
+                            },
+                            async {
+                                async_io::Timer::after(std::time::Duration::from_secs(3)).await;
+                            },
+                        )
+                        .await;
+                    }
+                }
             })
             .detach();
         }
@@ -272,6 +292,9 @@ impl Shell {
         }
         if self.keygen.is_some() {
             return self.keygen_action(cmd, cx);
+        }
+        if let File(action) = cmd {
+            return self.file_action(action, cx);
         }
         if let SelectTunnel(id) = cmd {
             if self.overlay == Some(Overlay::Tunnels)
@@ -359,9 +382,9 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey
-            | External | Probe | SavedLogin | ChooseDatabase | ApplyImport | Step(_)
-            | SaveName(_) => unreachable!(),
+            File(_) | SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels
+            | CopyPublicKey | External | Probe | SavedLogin | ChooseDatabase | ApplyImport
+            | Step(_) | SaveName(_) => unreachable!(),
             EraseHistory => self.erase_history(previous),
             ConfirmConnect => {
                 if let Some((host, axis, replace)) = self.review_target(previous)
@@ -638,6 +661,18 @@ impl Shell {
             );
             if !self.demo() {
                 add(
+                    "Files and transfers",
+                    key("⇧ ⌘ U", "Ctrl Shift U"),
+                    I::Folder,
+                    File(files::Action::Toggle),
+                );
+                add(
+                    "Browse files on a host",
+                    "",
+                    I::Server,
+                    File(files::Action::Choose),
+                );
+                add(
                     "SSH tunnels",
                     key("⇧ ⌘ J", "Ctrl Shift J"),
                     I::Route,
@@ -782,7 +817,9 @@ impl Shell {
                                 h.addr.clone()
                             },
                             icon: I::Server,
-                            cmd: if self.overlay == Some(SshHosts) {
+                            cmd: if self.overlay == Some(FileHosts) {
+                                File(files::Action::Review(i))
+                            } else if self.overlay == Some(SshHosts) {
                                 Show(Review(i, None))
                             } else if self.overlay == Some(New) {
                                 Open(i)

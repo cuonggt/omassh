@@ -63,6 +63,9 @@ const WRITE: &str = "Cannot save tunnel state. Check the profile folder and retr
 // OpenSSH adds configured forwards to command-line forwards. Refuse an
 // unexpected listener rather than starting anything outside this review.
 fn check_config(config: &str, password: bool) -> Result<(), &'static str> {
+    if password {
+        crate::connect::direct_login(config)?;
+    }
     let mut forwards = 0;
     for line in config.lines() {
         let Some((key, value)) = line.split_once(' ') else {
@@ -70,9 +73,6 @@ fn check_config(config: &str, password: bool) -> Result<(), &'static str> {
         };
         match key {
             "localforward" | "remoteforward" | "dynamicforward" => forwards += 1,
-            "proxyjump" | "proxycommand" if password && value != "none" => {
-                return Err("Use a key or agent with an SSH proxy.");
-            }
             "tunnel" if !matches!(value, "false" | "no" | "none") => {
                 return Err("Disable Tunnel in this host’s OpenSSH configuration.");
             }

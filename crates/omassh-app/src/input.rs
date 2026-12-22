@@ -43,6 +43,8 @@ impl Shell {
                 | Overlay::Diagnostics
                 | Overlay::Review(..)
                 | Overlay::Recover(_)
+                | Overlay::Files
+                | Overlay::FileReview(_)
                 | Overlay::TunnelReview(_)
                 | Overlay::ClearHistory
                 | Overlay::Disconnect(_),
@@ -100,6 +102,33 @@ impl Shell {
             }
             return;
         }
+        if let Some(FileReview(id)) = self.overlay {
+            match key {
+                "escape" => self.dispatch(Dismiss, cx),
+                "enter" => self.dispatch(File(files::Action::Connect(id)), cx),
+                "w" if shortcut => self.dispatch(Dismiss, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if self.overlay == Some(Files) {
+            if key == "u" && shortcut && m.shift {
+                self.dispatch(Dismiss, cx);
+            } else if (m.control || m.platform || m.alt)
+                && !(m.secondary(cx) && matches!(key, "enter" | "w" | "r"))
+            {
+                // Let the application handle modified keys such as Quit.
+                // Never turn a clipboard shortcut into a file operation.
+                return;
+            } else {
+                self.files_key(key, m.secondary(cx), cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if let Some(TunnelReview(id)) = self.overlay {
             match key {
                 "escape" => self.dispatch(Dismiss, cx),
@@ -141,6 +170,9 @@ impl Shell {
         }
         if let Some(dialog @ (Review(..) | Recover(_) | Disconnect(_))) = self.overlay {
             match (key, dialog) {
+                ("u", Review(id, _)) if m.secondary(cx) && !self.demo() => {
+                    self.dispatch(File(files::Action::Review(id)), cx)
+                }
                 ("j", Review(..)) if m.secondary(cx) && !self.demo() => {
                     self.dispatch(Edit(Kind::Tunnel, None), cx)
                 }
@@ -184,6 +216,7 @@ impl Shell {
             return;
         }
         let command = match key {
+            "u" if shortcut && m.shift && !self.demo() => Some(File(files::Action::Toggle)),
             "j" if shortcut && m.shift && !self.demo() => Some(Show(Tunnels)),
             "n" if self.overlay == Some(Tunnels) && m.secondary(cx) => Some(Edit(
                 if self.ws.catalog.hosts.is_empty() {

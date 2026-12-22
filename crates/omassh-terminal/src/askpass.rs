@@ -21,7 +21,7 @@ pub struct Password {
     pub login: String,
     pub value: Zeroizing<String>,
 }
-pub(crate) struct Channel {
+pub struct Channel {
     path: PathBuf,
     helper: PathBuf,
     _owner: Arc<()>,

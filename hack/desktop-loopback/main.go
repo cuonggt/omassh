@@ -22,6 +22,7 @@ import (
 
 	"github.com/creack/pty"
 	ssh "github.com/gliderlabs/ssh"
+	"github.com/pkg/sftp"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -98,6 +99,17 @@ func main() {
 		Handler:          shell,
 		MaxTimeout:       3 * time.Minute,
 		PublicKeyHandler: func(c ssh.Context, k ssh.PublicKey) bool { return c.User() == "tester" && ssh.KeysEqual(k, allow) },
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--sftp" {
+		// Shared between connections but completely isolated from the host FS.
+		storage := sftp.InMemHandler()
+		server.SubsystemHandlers = map[string]ssh.SubsystemHandler{
+			"sftp": func(session ssh.Session) {
+				handler := sftp.NewRequestServer(session, storage)
+				defer handler.Close()
+				_ = handler.Serve()
+			},
+		}
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--password" {
 		var token [20]byte

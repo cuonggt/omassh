@@ -10,6 +10,10 @@ omassh-core = { path = "../omassh-core" }
 zeroize = "1"
 omassh-terminal = { path = "../omassh-terminal" }
 async-io = "2"
+async-channel = "2"
+russh-sftp = "4"
+tokio = { version = "1", features = ["fs", "io-util", "process", "rt", "sync", "time", "macros"] }
+uuid = { version = "1", features = ["v4"] }
 blocking = "1"
 sha2 = "0.10"
 async-process = "2"

@@ -213,6 +213,13 @@ impl Shell {
             )
             .when(!self.demo(), |bar| {
                 bar.child(self.tool(
+                    "files",
+                    "Files and transfers",
+                    Icon::Folder,
+                    Cmd::File(files::Action::Toggle),
+                    cx,
+                ))
+                .child(self.tool(
                     "tunnels",
                     "SSH tunnels",
                     Icon::Route,
@@ -773,7 +780,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
-                    if this.ws.active() != Some(id) {
+                    if this.ws.active() != Some(id) || this.overlay == Some(Overlay::Files) {
                         this.dispatch(Cmd::Focus(id), cx);
                     }
                 }),
@@ -1119,6 +1126,12 @@ impl Shell {
             .border_color(rgb(c.line))
             .bg(rgb(c.raised))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if let Overlay::FileReview(id) = overlay {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.file_review(id, cx)));
+        }
         if let Overlay::Rename(id) = overlay {
             return base
                 .pt_0()
@@ -1177,6 +1190,7 @@ impl Shell {
             Overlay::History => ("Search connection history", "Review"),
             Overlay::Commands => ("Search commands", "Run"),
             Overlay::Sessions => ("Find session by host, address or number", "Switch"),
+            Overlay::FileHosts => ("Choose a host for SFTP", "Review"),
             Overlay::SshHosts => ("Choose a host for SSH", "Review"),
             Overlay::New if self.demo() => ("New demo session", "Open new"),
             Overlay::New => ("New SSH session", "Review"),
@@ -1193,7 +1207,9 @@ impl Shell {
             .p(px(6.));
         if choices.is_empty() {
             body = body.child(div().p_4().text_color(rgb(c.dim)).child(
-                if overlay == Overlay::Sessions && self.ws.sessions.is_empty() {
+                if overlay == Overlay::FileHosts && self.ws.catalog.hosts.is_empty() {
+                    "Create a host before browsing remote files."
+                } else if overlay == Overlay::Sessions && self.ws.sessions.is_empty() {
                     "No sessions yet."
                 } else if overlay == Overlay::History && self.history.is_empty() {
                     "No SSH launches yet. New connections will appear here."
@@ -1305,7 +1321,9 @@ impl Render for Shell {
         let size = window.viewport_size();
         let w = f32::from(size.width);
         let h = f32::from(size.height);
-        let sw = if self.prefs.sidebar {
+        let files_open = self.overlay == Some(Overlay::Files) && self.files.is_some();
+        let sidebar = self.prefs.sidebar && (!files_open || w >= 960.);
+        let sw = if sidebar {
             self.prefs.width.min((w * 0.43).max(194.))
         } else {
             8.
@@ -1371,8 +1389,8 @@ impl Render for Shell {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.finish_drag()),
             )
-            .child(self.titlebar(if self.prefs.sidebar { sw } else { 0. }, window, cx));
-        if self.prefs.sidebar {
+            .child(self.titlebar(if sidebar { sw } else { 0. }, window, cx));
+        if sidebar {
             content = content.child(self.sidebar(
                 Rect {
                     x: 0.,
@@ -1383,13 +1401,34 @@ impl Render for Shell {
                 cx,
             ));
         }
-        let b = Rect {
+        let mut b = Rect {
             x: sw,
             y: TOP,
             w: w - sw - 8.,
             h: h - TOP - FOOT,
         };
-        if let Some(t) = self.ws.tabs.get(self.ws.current) {
+        if files_open {
+            let docked = b.w >= 880. && self.ws.active().is_some();
+            let width = if docked {
+                (b.w * 0.59).clamp(538., 800.)
+            } else {
+                b.w
+            };
+            content = content.child(
+                Rect {
+                    x: b.x + b.w - width,
+                    y: b.y,
+                    w: width,
+                    h: b.h,
+                }
+                .element()
+                .child(self.files_view(width, b.h, cx)),
+            );
+            b.w -= width + 6.;
+        }
+        if b.w <= 0. {
+            // At compact widths Files occupies the whole work area.
+        } else if let Some(t) = self.ws.tabs.get(self.ws.current) {
             let split = matches!(t.layout, Layout::Pair { .. });
             let fits = b.w >= t.layout.minimum(Axis::Right) && b.h >= t.layout.minimum(Axis::Down);
             if t.zoom || !split || !fits {
@@ -1466,6 +1505,11 @@ impl Render for Shell {
                 ),
             )
         }
+        if let Some(files) = &self.files
+            && !files_open
+        {
+            footer = footer.child(self.files_indicator(files, cx));
+        }
         footer = footer
             .child(spacer())
             .child(
@@ -1520,7 +1564,7 @@ impl Render for Shell {
         } else if let Some(e) = &self.editor {
             content = content.child(self.editor_modal(e, w, h, cx));
         } else if let Some(o) = self.overlay
-            && !matches!(o, Overlay::Find(_))
+            && !matches!(o, Overlay::Find(_) | Overlay::Files)
         {
             content = content.child(self.modal(o, cx))
         }

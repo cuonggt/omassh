@@ -84,6 +84,10 @@ impl Shell {
                 {
                     e.blocked = Some("Stop or clear this host’s tunnels before deleting it.");
                 }
+                if e.kind == Kind::Host && self.files.as_ref().is_some_and(|f| Some(f.host) == e.id)
+                {
+                    e.blocked = Some("Disconnect Files before deleting this host.");
+                }
                 if e.kind == Kind::Host && self.ws.sessions.values().any(|s| Some(s.host) == e.id) {
                     e.blocked = Some("End this host’s sessions before deleting it.");
                 }

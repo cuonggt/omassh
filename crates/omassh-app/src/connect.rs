@@ -18,6 +18,7 @@ pub(super) struct Plan {
     pub saved: Option<Reference>,
     pub connection: Connection,
     pub auth: String,
+    needs_password: bool,
     pub args: Vec<OsString>,
 }
 
@@ -65,7 +66,7 @@ fn route(data: &Catalog, mut name: String) -> Result<String, &'static str> {
     Ok(hops.join(","))
 }
 
-fn plan(data: &Catalog, id: Id) -> Result<Plan, &'static str> {
+pub(super) fn plan(data: &Catalog, id: Id) -> Result<Plan, &'static str> {
     build(data, id, None)
 }
 
@@ -192,11 +193,26 @@ fn build(
     } else {
         None
     };
+    let mut result = Plan {
+        saved,
+        args,
+        connection,
+        auth,
+        needs_password: fields.method == Some(Method::Password) && key.is_empty(),
+    };
     if tunnel.is_some() {
-        if fields.method == Some(Method::Password) && key.is_empty() && saved.is_none() {
-            return Err("Use a key or agent for a tunnel through a jump host.");
+        result.unattended()?;
+    }
+    Ok(result)
+}
+
+impl Plan {
+    fn unattended(&mut self) -> Result<(), &'static str> {
+        if self.needs_password && self.saved.is_none() {
+            return Err("Use a key or agent for a background connection through a jump host.");
         }
-        if saved.is_some() {
+        let args = &mut self.args;
+        if self.saved.is_some() {
             args.splice(
                 0..0,
                 [
@@ -216,13 +232,53 @@ fn build(
                 ["-o", "BatchMode=yes"].into_iter().map(OsString::from),
             );
         }
+        Ok(())
     }
-    Ok(Plan {
-        saved,
-        args,
-        connection,
-        auth,
-    })
+
+    pub fn into_sftp(mut self) -> Result<Self, &'static str> {
+        self.unattended()?;
+        // A subsystem shares the interactive route and forwarding policy.
+        // Its standard streams carry binary protocol packets.
+        let tty = self
+            .args
+            .iter_mut()
+            .find(|a| *a == "-tt")
+            .ok_or("Invalid SSH plan.")?;
+        *tty = "-T".into();
+        self.args.splice(
+            0..0,
+            [
+                "-s",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "UpdateHostKeys=no",
+                "-o",
+                "ForkAfterAuthentication=no",
+                "-o",
+                "ForwardX11=no",
+                "-o",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=3",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        );
+        self.args.push("sftp".into());
+        Ok(self)
+    }
+}
+
+pub fn direct_login(config: &str) -> Result<(), &'static str> {
+    for line in config.lines() {
+        if let Some(("proxyjump" | "proxycommand", value)) = line.split_once(' ')
+            && value != "none"
+        {
+            return Err("Use a key or agent with an SSH proxy.");
+        }
+    }
+    Ok(())
 }
 
 impl Settings {
@@ -613,6 +669,13 @@ impl Shell {
                     )
                     .when(!reconnect && !self.demo(), |d| {
                         d.child(self.tool(
+                            "files-for-host",
+                            "Browse files on this host",
+                            Icon::Folder,
+                            Cmd::File(crate::files::Action::Review(host)),
+                            cx,
+                        ))
+                        .child(self.tool(
                             "tunnel-for-host",
                             "New tunnel for this host",
                             Icon::Route,
