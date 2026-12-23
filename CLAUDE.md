@@ -59,15 +59,17 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ### A release
 
 1. Set the version in `crates/omassh-app/Cargo.toml` and run `cargo check`,
-   which updates `Cargo.lock`. The version has to be newer than v0.23.0, since
-   the terminal client used every tag up to that one.
-2. Push the tag `v<version>`. `release.yml` builds the Linux and Windows
-   downloads, installs them on clean systems and leaves a draft release.
+   which updates `Cargo.lock`. The terminal client got as far as 0.23.0.
+2. Push the tag `<version>`, without a "v". Go takes a `v0.24.0` for a newer
+   terminal client, so `go install github.com/cuonggt/omassh/cmd/omassh@latest`
+   would fail, and for good, because its servers never forget a version.
+   `release.yml` builds the Linux and Windows downloads, installs them on clean
+   systems and leaves a draft release.
 3. Add the macOS download, on the Mac that has the certificate:
 
    ```bash
    OMASSH_SIGN="Developer ID Application: ..." OMASSH_NOTARY=omassh ./hack/desktop-macos.sh --release
-   gh release upload v<version> target/download/*.dmg
+   gh release upload <version> target/download/*.dmg
    ```
 
    `xcrun notarytool store-credentials omassh` sets up the second name, once.

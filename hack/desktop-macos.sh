@@ -22,6 +22,8 @@ if [ "${1:-}" = --release ]; then
     # Not for the quick one. Cargo would build everything again after it.
     export MACOSX_DEPLOYMENT_TARGET=$oldest
     out="$target/download"
+    # An older image left here would get uploaded along with this one.
+    rm -rf "$out"
     binaries=()
     triples="aarch64-apple-darwin x86_64-apple-darwin"
     for triple in $triples; do
