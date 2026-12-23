@@ -68,7 +68,7 @@ pub async fn password_channel(launch: &Launch) -> Result<Option<Channel>, String
     crate::connect::direct_login(std::str::from_utf8(&data).map_err(|_| message)?)?;
     let reference = reference.clone();
     let password = Password {
-        helper: std::env::current_exe().map_err(|_| "Cannot locate the password helper.")?,
+        helper: crate::program()?,
         login: launch.login.clone(),
         value: tokio::task::spawn_blocking(move || vault::read(&reference))
             .await

@@ -321,13 +321,10 @@ impl Shell {
                     .child(title),
             );
         }
-        header = header.child(spacer()).child(self.tool(
-            "dismiss",
-            "Close settings",
-            Icon::Close,
-            Cmd::Dismiss,
-            cx,
-        ));
+        header = header
+            .child(spacer())
+            .child(label(concat!("Omassh ", env!("CARGO_PKG_VERSION")), c.dim))
+            .child(self.tool("dismiss", "Close settings", Icon::Close, Cmd::Dismiss, cx));
         let file = if look {
             "Themes folder"
         } else {

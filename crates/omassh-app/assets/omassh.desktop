@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Omassh
+GenericName=SSH Client
+Comment=SSH hosts, sessions, tunnels and files in one window
+Exec=omassh
+Icon=dev.omassh.desktop
+StartupWMClass=dev.omassh.desktop
+StartupNotify=true
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=ssh;sftp;terminal;tunnel;server;

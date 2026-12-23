@@ -1013,9 +1013,27 @@ fn give_up(reason: &str) -> ! {
     std::process::exit(1)
 }
 
+/// The file this runs from, which sessions, tunnels and password prompts run
+/// from as well. An update replaces it under an open window, and Linux then
+/// says "omassh (deleted)" to whoever asks. So `main` asks first.
+fn program() -> Result<PathBuf, &'static str> {
+    static PROGRAM: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PROGRAM
+        .get_or_init(|| std::env::current_exe().ok())
+        .clone()
+        .ok_or("Cannot locate Omassh.")
+}
 fn main() {
     omassh_terminal::askpass::run_if_requested();
     omassh_terminal::holder::run_if_requested();
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("Omassh {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    let _ = program();
     // GPUI panics when the display it was pointed at is gone.
     if cfg!(target_os = "linux") {
         std::panic::set_hook(Box::new(|info| {
@@ -1028,6 +1046,10 @@ fn main() {
     gpui_platform::application().run(move |cx| {
         if cfg!(target_os = "linux") {
             drop(std::panic::take_hook());
+        }
+        // GPUI panics without one, and only Linux can be without.
+        if cfg!(target_os = "linux") && cx.text_system().all_font_names().is_empty() {
+            give_up("Omassh found no font to draw with. Install one, such as DejaVu.");
         }
         omassh_terminal::init(cx);
         cx.bind_keys([KeyBinding::new(

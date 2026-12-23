@@ -284,19 +284,14 @@ impl Shell {
             }
             let t = &self.ws.catalog.tunnels[&id];
             let plan = self.client_plan(t.host, Some(t));
-            match (self.client(), plan, std::env::current_exe()) {
+            match (self.client(), plan, crate::program()) {
                 (Ok(client), Ok(plan), Ok(executable)) => {
                     let addr = self.ws.catalog.hosts[&t.host].addr.trim_matches(['[', ']']);
                     let login = format!("{}@{addr}", plan.connection.user);
                     Some((client.to_owned(), plan, executable, login))
                 }
-                (Err(reason), _, _) | (_, Err(reason), _) => {
+                (Err(reason), _, _) | (_, Err(reason), _) | (_, _, Err(reason)) => {
                     self.connect_error = Some(reason);
-                    cx.notify();
-                    return;
-                }
-                _ => {
-                    self.connect_error = Some("Cannot locate Omassh.");
                     cx.notify();
                     return;
                 }

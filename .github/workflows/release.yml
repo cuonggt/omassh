@@ -1,0 +1,119 @@
+# Builds the downloads for Linux and Windows when a version tag is pushed,
+# tries them on clean systems and leaves them in a draft release. Nobody sees
+# a draft until you publish it. Started by hand it stops before the draft.
+#
+# macOS is missing because its download has to be signed with a certificate
+# that stays on its owner's Mac. CLAUDE.md has the steps for a release.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: build (linux ${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    # The oldest system the packages run on. A container, because GitHub has
+    # retired its own machines with it.
+    container: ubuntu:22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            build-essential ca-certificates curl dpkg-dev git libclang-dev \
+            libfontconfig-dev libxkbcommon-x11-dev librsvg2-bin pkg-config \
+            python3 rpm xz-utils
+      - uses: actions/checkout@v7
+      - name: Check that the tag is the version the packages carry
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" crates/omassh-app/Cargo.toml
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain "$RUSTUP_TOOLCHAIN"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: ./hack/desktop-deps.sh
+      - run: ./hack/desktop-linux.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: target/download/*
+          retention-days: 3
+
+  windows:
+    name: build (windows)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: ./hack/desktop-deps.sh
+      - run: ./hack/desktop-windows.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: target/download/*
+          retention-days: 3
+
+  # A package that names something its system does not have installs nowhere,
+  # and only a clean system notices.
+  install:
+    name: install (${{ matrix.image }}, ${{ matrix.arch }})
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'ubuntu:22.04', arch: x86_64, run: apt-get update -qq && apt-get install -y -qq ./*.deb }
+          - { image: 'debian:12', arch: x86_64, run: apt-get update -qq && apt-get install -y -qq ./*.deb }
+          - { image: 'debian:12', arch: aarch64, run: apt-get update -qq && apt-get install -y -qq ./*.deb }
+          - { image: 'fedora:latest', arch: x86_64, run: dnf install -y -q ./*.rpm }
+          - { image: 'fedora:latest', arch: aarch64, run: dnf install -y -q ./*.rpm }
+          - { image: 'opensuse/tumbleweed', arch: x86_64, run: zypper --non-interactive install --allow-unsigned-rpm ./*.rpm }
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+      - run: ${{ matrix.run }}
+      - run: omassh --version
+
+  draft:
+    needs: [linux, windows, install]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: downloads
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Omassh ${GITHUB_REF_NAME#v}" --generate-notes downloads/*

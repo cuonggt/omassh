@@ -435,8 +435,7 @@ impl Shell {
             );
             let address = self.ws.catalog.hosts[&host].addr.trim_matches(['[', ']']);
             Some(Password {
-                helper: std::env::current_exe()
-                    .map_err(|_| "Cannot locate the password helper.")?,
+                helper: crate::program()?,
                 login: format!("{}@{address}", plan.connection.user),
                 value,
             })
@@ -444,7 +443,7 @@ impl Shell {
             None
         };
         if !self.demo() {
-            let executable = std::env::current_exe().map_err(|_| "Cannot locate Omassh.")?;
+            let executable = crate::program()?;
             let program = self.client()?.to_owned();
             let theme = self.prefs.terminal_theme();
             let id = self.register(host, plan.connection, axis, replace, |endpoint, profile| {

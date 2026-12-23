@@ -20,6 +20,8 @@ cargo run --locked -p omassh-app   # the real one
 ./hack/desktop-macos.sh            # an ad hoc signed Omassh.app (needs librsvg)
 ```
 
+`docs/desktop.md#packages` has the scripts that build the downloads.
+
 Manual verification should always set `OMASSH_APP_HOME`. The default profile
 is the user's real host list, and opening it can attach to shells they have
 running. It does not isolate the keychain: a password saved from a scratch
@@ -54,6 +56,25 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
   borrows its shell and SFTP server, because Windows has neither. The client
   under test stays the one that comes with Windows.
 
+### A release
+
+1. Set the version in `crates/omassh-app/Cargo.toml` and run `cargo check`,
+   which updates `Cargo.lock`. The version has to be newer than v0.23.0, since
+   the terminal client used every tag up to that one.
+2. Push the tag `v<version>`. `release.yml` builds the Linux and Windows
+   downloads, installs them on clean systems and leaves a draft release.
+3. Add the macOS download, on the Mac that has the certificate:
+
+   ```bash
+   OMASSH_SIGN="Developer ID Application: ..." OMASSH_NOTARY=omassh ./hack/desktop-macos.sh --release
+   gh release upload v<version> target/download/*.dmg
+   ```
+
+   `xcrun notarytool store-credentials omassh` sets up the second name, once.
+   macOS refuses to open a download that Apple has not notarized.
+4. Read the draft and publish it. The first time, also replace the preview
+   note in `README.md`, which says there is nothing to download.
+
 ## Architecture
 
 Six crates: `omassh-app` is the GPUI app, `omassh-core` the catalog and its
@@ -83,6 +104,9 @@ and outlives the window. `main` hands over to it before GPUI starts. Its
 directory name hashes the profile path, so a copied layout cannot adopt
 another profile's shells. A holder left running can be older than the code you
 are editing, and `VERSION` in that module is the handshake between the two.
+An update replaces the file they all run from while they run. So a window has
+to ask `program()` where that file is, and the Windows installer renames it
+rather than waiting for them to end.
 
 **A Windows console has to be answered and closed.** It asks where the cursor
 is before it lets a program write anything, so whoever reads a `Pty` must send

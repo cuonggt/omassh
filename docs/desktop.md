@@ -39,8 +39,44 @@ which comes with Git for Windows. A program built this way only starts on the
 machine that built it. For one to take elsewhere, build with `--release`.
 [On Windows](#on-windows) lists what works differently there.
 
-This build has been exercised on Apple Silicon, on Windows 11 and on several
-Linux desktops.
+This build has been exercised on Macs with Apple silicon and Intel, on Windows
+11 and on several Linux desktops.
+
+## Packages
+
+One script for each system builds the release version and puts what people
+would download into `target/download/`.
+
+| Run | To get | It also needs |
+|---|---|---|
+| `./hack/desktop-macos.sh --release` | A disk image for Apple silicon and Intel, macOS 13 or newer | librsvg and the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin` |
+| `./hack/desktop-windows.sh` | An installer for Windows 11 | Python and Inno Setup 6 |
+| `./hack/desktop-linux.sh` | `.deb`, `.rpm` and `.tar.gz` for the processor it runs on | `dpkg-dev`, `rpm`, `librsvg2-bin` and Python |
+
+Linux packages do not run on systems older than the one that built them.
+Build them on Ubuntu 22.04 to reach that, Debian 12 and everything newer.
+
+To install one:
+
+- **macOS.** Open the disk image and drag Omassh to Applications.
+- **Windows.** Run the installer. It installs for you alone, so it needs no
+  administrator. Nobody has signed it, which makes Windows say **Windows
+  protected your PC**. Choose **More info**, then **Run anyway**.
+- **Ubuntu and Debian.** `sudo apt install ./omassh_*.deb`
+- **Fedora.** `sudo dnf install ./omassh-*.rpm`
+- **openSUSE.** `sudo zypper install --allow-unsigned-rpm ./omassh-*.rpm`
+- **Other Linux systems.** Install OpenSSH, fontconfig, `libxkbcommon-x11` and
+  [a Vulkan driver](#on-linux). Then unpack the archive:
+  `sudo tar -xzf omassh-*.tar.gz --strip-components=1 -C /usr/local`
+
+**To update, install the newer one the same way.** Your sessions and tunnels
+keep running. On macOS quit Omassh first, because Finder does not replace an
+app that is open. Elsewhere the window can stay open too, and you get the new
+version when you quit and open it again. Settings shows which one that is.
+
+**Removing Omassh keeps your hosts.** They stay in the [config
+folder](#local-data-and-recovery). On Windows end your sessions and tunnels
+first, or the uninstaller asks you to.
 
 ## Local data and recovery
 
@@ -796,6 +832,14 @@ shell controls such as Ctrl+C stay with the terminal. Clipboard, quit,
 numbered tab selection and local form or confirmation keys keep their
 separate behavior. Bindings only invoke the listed app commands.
 
+## On macOS
+
+The first time you connect to a machine on your own network, macOS asks
+whether Omassh may reach it. That connection can fail before you have
+answered. Allow it and connect again. You can change the answer in System
+Settings → Privacy & Security → Local Network. `ssh` in Terminal never has to
+ask, so look there when a host works in Terminal and fails in Omassh.
+
 ## On Linux
 
 Omassh runs on Wayland and on X11. It has been tried on GNOME, KDE Plasma,
@@ -804,7 +848,10 @@ up to your desktop.
 
 - **A Vulkan driver.** Omassh draws with it. Most desktops come with one. If the
   window does not open, install `mesa-vulkan-drivers`, or on Arch
-  `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`.
+  `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`. On Debian 12 and Ubuntu
+  22.04 the window can stay black over VNC, or wherever X11 has no graphics
+  card. Start Omassh with `VK_ICD_FILENAMES=/none omassh` there, and it draws
+  with OpenGL instead.
 - **The window frame.** Omassh asks to draw its own and puts the buttons your
   desktop wants into its header. Double-click the header to maximize, or
   right-click it for the window menu. Some window managers draw a title bar
@@ -838,9 +885,9 @@ things around it are different.
   with Windows then says **UNPROTECTED PRIVATE KEY FILE**. Keep keys in the
   `.ssh` folder of your user folder. For a key that came from elsewhere, remove
   the other accounts under Properties → Security → Advanced.
-- **A running session keeps the program file in use.** End your sessions and
-  tunnels before you build again or replace Omassh. Windows refuses to
-  overwrite the file until then.
+- **A running session keeps the program file in use.** The installer can
+  update Omassh all the same. If you build it yourself, end your sessions and
+  tunnels first, because Windows refuses to overwrite the file until then.
 - **An uploaded file gets the server's usual permissions.** Files on Windows
   have none to copy. Replacing a file keeps the permissions it had.
 

@@ -10,6 +10,12 @@ publish = false
 [patch.crates-io]
 xim-ctext = { path = "crates/xim-ctext" }
 
+# What people download. This takes longer to build.
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+
 [profile.dev]
 debug = 0
 

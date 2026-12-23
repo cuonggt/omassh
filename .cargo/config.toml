@@ -2,3 +2,8 @@
 # puts it in .tools/ rather than on the system, behind a stable link.
 [env]
 ZIG = { value = ".tools/zig/zig", relative = true }
+
+# Otherwise the program only starts where Visual Studio, or another program's
+# installer, has left the DLLs of Microsoft's C++ runtime.
+[target.'cfg(windows)']
+rustflags = ["-C", "target-feature=+crt-static"]
