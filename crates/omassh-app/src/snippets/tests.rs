@@ -119,6 +119,23 @@ fn edit_review_recheck_and_delete_with_the_keyboard(cx: &mut gpui::TestAppContex
         assert_eq!(s.snippets.selected.len(), s.ws.catalog.hosts.len());
         assert!(!s.snippets.busy());
     });
+    // A route that does not fit can be read to its end.
+    let mut route = "tester@inner via tester@outer ".repeat(10);
+    let mut swap = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                let review = s.snippets.review.as_mut().unwrap();
+                std::mem::swap(&mut review.targets[0].route, &mut route);
+                cx.notify();
+            })
+        })
+    };
+    swap(cx);
+    cx.simulate_keystrokes("shift-right");
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.snippets.routes.offset().x, gpui::px(-72.))
+    });
+    swap(cx);
     cx.update(|_, cx| {
         shell.update(cx, |s, _| {
             s.ws.catalog
@@ -288,10 +305,9 @@ fn desktop_shortcut_opens_a_scrollable_preview_and_selects_filtered_hosts(
     cx.simulate_keystrokes("pagedown right");
     shell.read_with(cx, |s, _| {
         assert_eq!(s.overlay, Some(Overlay::Snippets));
-        let offset = s.snippets.detail.offset();
-        assert!(
-            offset.x < gpui::px(0.) && offset.y < gpui::px(0.),
-            "{offset:?}"
+        assert_eq!(
+            s.snippets.detail.offset(),
+            gpui::point(gpui::px(-72.), gpui::px(-180.))
         );
     });
     cx.simulate_keystrokes("enter j o b s space");

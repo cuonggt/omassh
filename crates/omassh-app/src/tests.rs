@@ -1,6 +1,7 @@
 use super::{Overlay, Shell};
 use gpui::{
-    KeyDownEvent, Keystroke, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+    Context, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton, ParentElement, Render,
+    ScrollHandle, TestAppContext, VisualTestContext, Window, point, prelude::*, px,
 };
 
 fn click(cx: &mut VisualTestContext, label: &'static str) {
@@ -8,6 +9,35 @@ fn click(cx: &mut VisualTestContext, label: &'static str) {
         .debug_bounds(label)
         .unwrap_or_else(|| panic!("{label} is not visible"));
     cx.simulate_click(bounds.center(), Modifiers::default());
+}
+
+struct Values([ScrollHandle; 2]);
+impl Render for Values {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let long = "~/keys/a-folder-with-a-long-name/".repeat(9);
+        let [first, second] = &self.0;
+        super::theme::col().children(
+            [("long", first, long), ("short", second, "~/.ssh".into())].map(
+                |(id, handle, value)| {
+                    super::theme::row().w(px(300.)).child(
+                        super::theme::sideways(gpui::div().id(id).min_w_0())
+                            .track_scroll(handle)
+                            .child(value),
+                    )
+                },
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_reviewed_value_that_does_not_fit_scrolls_to_its_end(cx: &mut TestAppContext) {
+    let (values, cx) = cx.add_window_view(|_, _| Values(Default::default()));
+    values.read_with(cx, |v, _| {
+        let [long, short] = v.0.each_ref().map(|handle| handle.max_offset().x);
+        assert!(long > px(500.), "{long:?}");
+        assert_eq!(short, px(0.));
+    });
 }
 
 #[gpui::test]

@@ -380,14 +380,7 @@ impl Shell {
                         .text_color(rgb(c.muted))
                         .child(label),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .id(label)
-                        .overflow_x_scroll()
-                        .whitespace_nowrap()
-                        .child(value),
-                )
+                .child(sideways(div().min_w_0().id(label)).child(value))
         };
         let mut fields = col()
             .p(px(18.))

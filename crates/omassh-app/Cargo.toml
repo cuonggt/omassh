@@ -18,8 +18,8 @@ blocking = "1"
 sha2 = "0.10"
 async-process = "2"
 futures-lite = "2"
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
@@ -35,6 +35,6 @@ embed-resource = "3"
 capture = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["test-support"] }
 omassh-loopback = { path = "../omassh-loopback" }

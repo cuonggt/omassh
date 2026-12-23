@@ -16,7 +16,9 @@ fn peeking_keeps_unread_output_and_return_restores_the_exact_zoomed_pane(cx: &mu
     cx.update(|_, cx| {
         shell.update(cx, |s, cx| {
             s.ws.detach(2);
-            s.ws.sessions.get_mut(&2).unwrap().unread = true;
+            let session = s.ws.sessions.get_mut(&2).unwrap();
+            session.unread = true;
+            session.connection.addr = "a-long-name.".repeat(20);
             s.ws.split(Axis::Right);
             s.ws.zoom();
             cx.notify();
@@ -33,8 +35,9 @@ fn peeking_keeps_unread_output_and_return_restores_the_exact_zoomed_pane(cx: &mu
     });
     cx.simulate_keystrokes("shift-tab");
     cx.simulate_input("detached");
-    cx.simulate_keystrokes("space");
+    cx.simulate_keystrokes("space right");
     shell.read_with(cx, |s, _| {
+        assert_eq!(s.activity.detail.offset().x, px(-72.));
         assert!(s.activity.peeking(2));
         assert!(s.ws.sessions[&2].unread);
         assert_eq!(s.ws.active(), Some(origin));

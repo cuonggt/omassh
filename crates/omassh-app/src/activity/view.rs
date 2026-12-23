@@ -157,8 +157,10 @@ impl Shell {
             .min_h_0()
             .gap_2()
             .child(
+                // At its own width, or there would be nothing to scroll to.
                 label(d.route.clone(), c.muted)
                     .whitespace_nowrap()
+                    .self_start()
                     .flex_none(),
             )
             .child(
@@ -214,6 +216,8 @@ impl Shell {
                         .border_color(rgb(c.line))
                         .pt_2()
                         .flex_none()
+                        .self_start()
+                        .min_w_full()
                         .text_size(px(12.))
                         .font_family(omassh_terminal::mono())
                         .line_height(px(18.))

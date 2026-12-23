@@ -132,14 +132,7 @@ impl Shell {
                         .text_size(px(12.))
                         .child(name),
                 )
-                .child(
-                    div()
-                        .id(name)
-                        .min_w_0()
-                        .overflow_x_scroll()
-                        .whitespace_nowrap()
-                        .child(value),
-                )
+                .child(sideways(div().id(name).min_w_0()).child(value))
         };
         let status = |ic: Icon, name: &'static str, text: &str, color: u32| {
             row()

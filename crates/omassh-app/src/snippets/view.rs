@@ -90,17 +90,14 @@ impl Shell {
     fn script_preview(&self, code: String) -> Div {
         let c = self.prefs.colors();
         col().flex_1().min_h_0().min_w_0().bg(rgb(c.base)).child(
-            div()
-                .id("snippet-preview")
+            sideways(div().id("snippet-preview"))
                 .track_scroll(&self.snippets.detail)
                 .overflow_y_scroll()
-                .overflow_x_scroll()
                 .size_full()
                 .p_3()
                 .font_family(omassh_terminal::mono())
                 .text_size(px(12.))
                 .line_height(px(20.))
-                .whitespace_nowrap()
                 .child(code.replace("\r\n", "\n").replace('\t', "    ")),
         )
     }
@@ -448,16 +445,9 @@ impl Shell {
             }
             Page::Review => {
                 let review = p.review.as_ref().unwrap();
-                let mut list = col()
-                    .id("snippet-routes")
-                    .track_scroll(&p.routes)
-                    .w(px(310.))
-                    .overflow_y_scroll()
-                    .overflow_x_scroll()
-                    .border_l_1()
-                    .border_color(rgb(c.line));
+                let mut routes = col().flex_none().min_w_full();
                 for t in &review.targets {
-                    list = list.child(
+                    routes = routes.child(
                         col()
                             .flex_none()
                             .py_2()
@@ -465,7 +455,6 @@ impl Shell {
                             .gap_1()
                             .border_b_1()
                             .border_color(rgb(c.line))
-                            .whitespace_nowrap()
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -516,7 +505,15 @@ impl Shell {
                             .border_t_1()
                             .border_color(rgb(c.line))
                             .child(self.script_preview(review.snippet.script.clone()))
-                            .child(list),
+                            .child(
+                                sideways(div().id("snippet-routes"))
+                                    .track_scroll(&p.routes)
+                                    .w(px(310.))
+                                    .overflow_y_scroll()
+                                    .border_l_1()
+                                    .border_color(rgb(c.line))
+                                    .child(routes),
+                            ),
                     )
             }
             Page::Results => {

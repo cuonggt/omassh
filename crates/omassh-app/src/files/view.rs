@@ -37,14 +37,7 @@ fn line(label: &'static str, value: String, c: Colors) -> Div {
                 .text_color(rgb(c.muted))
                 .child(label),
         )
-        .child(
-            div()
-                .min_w_0()
-                .id(label)
-                .overflow_x_scroll()
-                .whitespace_nowrap()
-                .child(value),
-        )
+        .child(sideways(div().min_w_0().id(label)).child(value))
 }
 
 impl Shell {
@@ -431,12 +424,7 @@ impl Shell {
             .text_size(px(12.))
             .text_color(rgb(c.muted))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .id(("path", i))
-                    .overflow_x_scroll()
-                    .whitespace_nowrap()
+                sideways(div().flex_1().min_w_0().id(("path", i)))
                     .child(path.clone())
                     .tooltip(move |_, cx| cx.new(|_| Tip(path.clone(), c)).into()),
             )

@@ -153,6 +153,15 @@ pub fn row() -> Div {
 pub fn col() -> Div {
     div().flex().flex_col()
 }
+/// Scrolls sideways to whatever does not fit. It has to be a row: a block or a
+/// column cuts its content to its own width, and then there is nothing left to
+/// scroll to.
+pub fn sideways(area: Stateful<Div>) -> Stateful<Div> {
+    area.flex()
+        .items_start()
+        .overflow_x_scroll()
+        .whitespace_nowrap()
+}
 pub fn spacer() -> Div {
     div().flex_1().min_w_0()
 }

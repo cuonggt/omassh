@@ -495,14 +495,7 @@ impl Shell {
                         .text_color(rgb(c.muted))
                         .child(name),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .id(name)
-                        .overflow_x_scroll()
-                        .whitespace_nowrap()
-                        .child(value),
-                )
+                .child(sideways(div().min_w_0().id(name)).child(value))
         };
         let mut body = col().px(px(20.)).py(px(14.)).gap(px(10.));
         let valid = details.is_ok() && client.is_ok();

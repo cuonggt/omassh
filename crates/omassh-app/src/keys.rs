@@ -418,14 +418,14 @@ impl Shell {
         match generator {
             Generator::Running { view, pending } => {
                 frame=frame.child(col().p(px(18.)).gap(px(10.))
-                    .child(div().id("key-dest").overflow_x_scroll().whitespace_nowrap().child(pending.path.to_string_lossy().into_owned()))
+                    .child(sideways(div().id("key-dest")).child(pending.path.to_string_lossy().into_owned()))
                     .child(div().text_color(rgb(c.muted)).child("Enter and confirm a passphrase in ssh-keygen. It uses a temporary file until both keys are ready."))
                     .child(div().bg(rgb(c.base)).rounded_md().p(px(10.)).h(px(150.)).child(view.clone())));
             }
             Generator::Ready { public, copied } => {
                 frame=frame.child(col().p(px(18.)).gap(px(12.))
                     .child(div().text_color(rgb(c.muted)).child("Add the public key to the server’s authorized_keys. Save your changes in the editor to use the private key."))
-                    .child(div().rounded_md().bg(rgb(c.base)).p(px(10.)).id("public-key").overflow_x_scroll().whitespace_nowrap().child(public.clone())));
+                    .child(sideways(div().rounded_md().bg(rgb(c.base)).p(px(10.)).id("public-key")).child(public.clone())));
                 buttons = buttons.child(
                     self.button("copy-key", "Copy public key", Cmd::CopyPublicKey, cx)
                         .h(px(30.))
