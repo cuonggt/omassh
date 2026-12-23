@@ -1042,9 +1042,9 @@ impl Shell {
 
     pub fn editor_modal(&self, e: &Editor, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
-        let base = div()
-            .absolute()
-            .inset_0()
+        let base = self
+            .frame
+            .round(div().absolute().inset_0())
             .flex()
             .items_center()
             .justify_center()

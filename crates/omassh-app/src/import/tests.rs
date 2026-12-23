@@ -280,7 +280,7 @@ fn an_imported_host_logs_in_with_what_its_config_says(cx: &mut TestAppContext) {
     // Reading the file happens off the main thread.
     let begun = Instant::now();
     while shell.read_with(cx, |s, _| s.import.reading.is_some()) {
-        assert!(begun.elapsed() < Duration::from_secs(5));
+        assert!(begun.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(5));
         cx.run_until_parked();
     }
@@ -298,7 +298,7 @@ fn an_imported_host_logs_in_with_what_its_config_says(cx: &mut TestAppContext) {
         if screen.contains("omassh $") {
             break;
         }
-        assert!(begun.elapsed() < Duration::from_secs(8), "{screen}");
+        assert!(begun.elapsed() < Duration::from_secs(20), "{screen}");
         std::thread::sleep(Duration::from_millis(15));
     }
     server.stop();

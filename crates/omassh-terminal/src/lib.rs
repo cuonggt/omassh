@@ -1,6 +1,7 @@
 //! A GPUI pane backed by a local PTY. The caller supplies a program and a
 //! vector of arguments. No command string passes through a local shell.
 pub mod askpass;
+mod fonts;
 pub mod holder;
 mod pty;
 mod sprites;
@@ -22,7 +23,8 @@ pub(crate) fn sockets() -> PathBuf {
         .join("omassh-desktop")
 }
 
-pub use view::{Exit, Output, TerminalView, bind_keys};
+pub use fonts::{mono, sans};
+pub use view::{Exit, Output, TerminalView, init};
 pub use vt::{Direction, FindStatus, Rgb, Theme};
 
 #[cfg(test)]

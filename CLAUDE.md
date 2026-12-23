@@ -41,6 +41,9 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
   OpenSSH, a PTY or loopback sockets. `docs/desktop.md#tests` has the
   command for each. Run the ones covering what you touched: a plain run skips
   them, and passes without having logged in anywhere.
+- **Time.** What starts a real program gets twenty seconds for it. That runs
+  out only when something hangs, while six were too few for a machine that had
+  just finished building.
 - **No Docker and no external hosts.** Anything needing a server starts one
   from `omassh-loopback` inside the test, with a login made for that one run.
 - **CI runs all of it on every push**, on Linux, macOS and Windows, with the
@@ -53,12 +56,14 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
 ## Architecture
 
-Five crates: `omassh-app` is the GPUI app, `omassh-core` the catalog and its
+Six crates: `omassh-app` is the GPUI app, `omassh-core` the catalog and its
 SQLite file, `omassh-terminal` the terminal view and the process that holds a
 session, and `ghostty-sys` the bindings to libghostty-vt. The end of
 `docs/desktop.md#tests` says which module does what. The fifth,
 `omassh-loopback`, is the SSH server the tests log in to. Keep it a
-dev-dependency: the app must never ship a second implementation of SSH.
+dev-dependency: the app must never ship a second implementation of SSH. The
+sixth, `xim-ctext`, is not ours to grow: it replaces a decoder that GPUI's X11
+input crashed on.
 
 **`connect.rs` is the chokepoint.** Every connection to a saved host —
 interactive, external terminal, tunnel, SFTP, snippet run, port check — starts
@@ -87,6 +92,13 @@ once as well, because the ssh that comes with Windows can hang after a login
 when no input is waiting. Local sockets differ too: a process that exits
 without shutting its connection down takes back whatever the other side had
 not read yet.
+
+**On Linux the desktop decides what is there.** The window asks to draw its own
+frame, and `Frame` in `frame.rs` says what it was left with: nothing, or the
+shadow on its free sides and the buttons this desktop wants. `Shell::render`
+takes the shadow off once, so nothing inside has to know about it. Never name a
+font either. `omassh_terminal::mono` and `sans` know which ones are installed,
+and GPUI panics or draws a proportional terminal without them.
 
 **A catalog is saved whole.** `Store::save` validates the complete graph and
 commits it in one transaction, refusing if another window saved first. The UI

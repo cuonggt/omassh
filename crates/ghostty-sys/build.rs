@@ -83,7 +83,7 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static=ghostty-vt");
 
-    // libclang without a full clang install lacks its builtin headers; Zig ships the same ones.
+    // libclang can come without its builtin headers. Zig ships the same ones.
     let zig_env = Command::new(&zig).arg("env").output().expect("zig env");
     let zig_env = String::from_utf8_lossy(&zig_env.stdout);
     let zig_lib = zig_env
@@ -105,20 +105,25 @@ fn main() {
                 String::from_utf8_lossy(&sdk.stdout).trim()
             ));
         }
-    } else if Command::new("clang").arg("--version").output().is_err() {
-        // With a clang installed, bindgen asks it for its own builtin headers,
-        // which match its libclang; Zig's newer ones break older ones (Ubuntu
-        // 22.04's clang 14 can't parse them).
-        builder = builder.clang_arg(format!("-isystem{zig_lib}/include"));
     }
-    builder
+    builder = builder
         .allowlist_function("ghostty_.*")
         .allowlist_type("Ghostty.*")
         .allowlist_var("GHOSTTY_.*")
         .prepend_enum_name(false)
         .derive_default(true)
-        .layout_tests(false)
+        .layout_tests(false);
+    // Zig's headers only where libclang has none. Next to its own the two hide
+    // each other, and Zig's newer ones break older ones (Ubuntu 22.04's clang
+    // 14 can't parse them).
+    builder
+        .clone()
         .generate()
+        .or_else(|_| {
+            builder
+                .clang_arg(format!("-isystem{zig_lib}/include"))
+                .generate()
+        })
         .expect("bindgen failed on ghostty/vt.h")
         .write_to_file(out.join("bindings.rs"))
         .unwrap();

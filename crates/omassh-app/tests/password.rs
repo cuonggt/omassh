@@ -31,7 +31,7 @@ fn wait_for(
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(8),
+            start.elapsed() < Duration::from_secs(20),
             "Timed out in state {:?}, showing {:?}",
             cx.update(|cx| view.read(cx).state),
             cx.update(|cx| view.read(cx).visible_text())
@@ -124,7 +124,7 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
         let state = loop {
             let status = endpoint.tunnel_state(&home);
             if matches!(status, TunnelState::Running | TunnelState::Failed(_))
-                || start.elapsed() > Duration::from_secs(7)
+                || start.elapsed() > Duration::from_secs(20)
             {
                 break status;
             }

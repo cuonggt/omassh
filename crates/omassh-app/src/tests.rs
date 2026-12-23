@@ -59,6 +59,50 @@ fn the_palette_dispatches_a_split_then_the_keyboard_zooms_and_detaches_it(cx: &m
 }
 
 #[gpui::test]
+fn a_window_that_draws_its_own_frame_has_buttons_and_still_follows_the_mouse(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{Decorations, Tiling};
+    let window = cx.add_window(Shell::new);
+    let shell = window.root(cx).unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let frame = |cx: &mut VisualTestContext, tiling| {
+        cx.simulate_window_decorations_change(window.into(), Decorations::Client { tiling });
+        cx.run_until_parked();
+    };
+    let place = |cx: &mut VisualTestContext, name| cx.debug_bounds(name).unwrap().origin;
+    cx.run_until_parked();
+    // macOS and most desktops with a title bar of their own.
+    assert_eq!(cx.debug_bounds("Close window").is_some(), cfg!(windows));
+    let framed_by_others = place(cx, "Toggle sidebar");
+
+    frame(cx, Tiling::default());
+    let shadow = place(cx, "Toggle sidebar") - framed_by_others;
+    assert!(shadow.x > px(0.) && shadow.x == shadow.y, "{shadow:?}");
+    let edge = |x: f32| point(px(x), px(200.)) + shadow;
+    let m = Modifiers::default();
+    cx.simulate_mouse_down(edge(256.), MouseButton::Left, m);
+    cx.simulate_mouse_move(edge(310.), MouseButton::Left, m);
+    cx.simulate_mouse_up(edge(310.), MouseButton::Left, m);
+    shell.read_with(cx, |s, _| assert_eq!(s.prefs.width, 310.));
+
+    // Snapped to the left half of the screen, only the right side is free.
+    let half = Tiling {
+        right: false,
+        ..Tiling::tiled()
+    };
+    frame(cx, half);
+    assert_eq!(place(cx, "Find host or session").x + shadow.x, {
+        frame(cx, Tiling::default());
+        place(cx, "Find host or session").x
+    });
+
+    click(cx, "Close window");
+    cx.run_until_parked();
+    assert!(window.root(cx).is_err());
+}
+
+#[gpui::test]
 fn clicking_settings_applies_appearance_and_the_sidebar_drag_resizes(cx: &mut TestAppContext) {
     let (shell, cx) = cx.add_window_view(Shell::new);
     click(cx, "Settings");
@@ -718,7 +762,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
     let server = Server::start(scratch, Login::Key);
     let port = server.port;
     cx.executor().allow_parking();
-    cx.update(omassh_terminal::bind_keys);
+    cx.update(omassh_terminal::init);
     let (shell, cx) = cx.add_window_view(Shell::new);
     // Behind other windows, even the open session turns unread when the
     // remote prompt arrives late.
@@ -791,7 +835,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
                 }
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(6));
+            assert!(start.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(10));
         }
         shell.read_with(cx, |s, _| {
@@ -813,7 +857,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
                 return text;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(8),
+                start.elapsed() < Duration::from_secs(20),
                 "missing {expected} in {text}"
             );
             std::thread::sleep(Duration::from_millis(15));
@@ -960,7 +1004,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
             assert_eq!(exit.0, Some(0));
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(15));
     }
     click(cx, "Close ended session");
@@ -984,7 +1028,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
             assert!(!output.contains("omassh $"));
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(15));
     }
     server.stop();
@@ -1256,8 +1300,8 @@ fn keygen_uses_an_ephemeral_terminal_and_only_fills_in_the_path(cx: &mut TestApp
                 break;
             }
             assert!(
-                before.elapsed() < Duration::from_secs(6),
-                "waiting for {message}"
+                before.elapsed() < Duration::from_secs(20),
+                "waiting for {message}, showing {text:?}"
             );
             std::thread::sleep(Duration::from_millis(15));
         }

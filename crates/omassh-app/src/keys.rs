@@ -5,6 +5,11 @@ use crate::theme::*;
 use omassh_terminal::{Exit, TerminalView};
 use std::{fs, io::Read, path::Path};
 
+const PICKER: &str = if cfg!(target_os = "linux") {
+    "No file picker found. Install xdg-desktop-portal or type the path."
+} else {
+    "Could not open the file picker. Check the folder or enter the key path."
+};
 const INVALID: &str = "Choose a private key file. Public keys and certificates cannot sign in.";
 const EXISTS: &str = "That key or its .pub file already exists. Choose a new name.";
 const FILE: &str = "Could not create the key pair. Choose a writable local folder.";
@@ -271,9 +276,7 @@ impl Shell {
                 }
                 Some(Some(path)) => Ok(path),
                 Some(None) => return,
-                None => {
-                    Err("Could not open the file picker. Check the folder or enter the key path.")
-                }
+                None => Err(PICKER),
             };
             let _ = this.update(cx, |s, cx| {
                 if !s.editor.as_ref().is_some_and(|e| e.focus == Field::Key) {
@@ -433,9 +436,8 @@ impl Shell {
             }
         }
         let action = if done { "Done" } else { "Cancel" };
-        div()
-            .absolute()
-            .inset_0()
+        self.frame
+            .round(div().absolute().inset_0())
             .occlude()
             .flex()
             .items_center()

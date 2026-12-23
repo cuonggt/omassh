@@ -7975,9 +7975,16 @@ checksum = "083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac"
 
 [[package]]
 name = "xim-ctext"
-version = "0.3.0"
+version = "0.3.1"
+dependencies = [
+ "xim-ctext 0.5.1",
+]
+
+[[package]]
+name = "xim-ctext"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ac61a7062c40f3c37b6e82eeeef835d5cc7824b632a72784a89b3963c33284c"
+checksum = "a03809e227dbf1b07d1457f22f1492249e8fdb52c89a19fbbbf4db100a06d9e3"
 dependencies = [
  "encoding_rs",
 ]
@@ -8281,7 +8288,7 @@ dependencies = [
  "hashbrown 0.14.5",
  "log",
  "x11rb",
- "xim-ctext",
+ "xim-ctext 0.3.1",
  "xim-parser",
 ]
 

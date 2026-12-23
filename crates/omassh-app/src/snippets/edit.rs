@@ -399,7 +399,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .bg(rgb(c.base))
-                    .font_family(super::view::MONO)
+                    .font_family(omassh_terminal::mono())
                     .py_2()
                     .pr_2()
                     .border_1()

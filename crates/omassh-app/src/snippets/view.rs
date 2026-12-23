@@ -2,13 +2,6 @@ use super::{Action as A, Cmd, Page, Shell, State, run};
 use crate::theme::*;
 use gpui::{prelude::*, *};
 
-pub(super) const MONO: &str = if cfg!(target_os = "macos") {
-    "Menlo"
-} else if cfg!(windows) {
-    "Consolas"
-} else {
-    "DejaVu Sans Mono"
-};
 fn primary(k: &str) -> String {
     format!(
         "{} {k}",
@@ -104,7 +97,7 @@ impl Shell {
                 .overflow_x_scroll()
                 .size_full()
                 .p_3()
-                .font_family(MONO)
+                .font_family(omassh_terminal::mono())
                 .text_size(px(12.))
                 .line_height(px(20.))
                 .whitespace_nowrap()

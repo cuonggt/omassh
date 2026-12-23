@@ -208,13 +208,6 @@ impl Shell {
                 } else {
                     text[start..].replace('\t', "    ")
                 };
-                let mono = if cfg!(target_os = "macos") {
-                    "Menlo"
-                } else if cfg!(windows) {
-                    "Consolas"
-                } else {
-                    "DejaVu Sans Mono"
-                };
                 detail = detail.child(
                     div()
                         .border_t_1()
@@ -222,7 +215,7 @@ impl Shell {
                         .pt_2()
                         .flex_none()
                         .text_size(px(12.))
-                        .font_family(mono)
+                        .font_family(omassh_terminal::mono())
                         .line_height(px(18.))
                         .whitespace_nowrap()
                         .child(excerpt),

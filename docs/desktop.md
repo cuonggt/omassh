@@ -22,25 +22,36 @@ On macOS use Xcode with its command line tools. For a local app bundle, install
 librsvg for `rsvg-convert`, then run `./hack/desktop-macos.sh`. The script
 prints the path of the ad hoc signed app and leaves installation to you.
 
+On Linux install these packages first. [rustup](https://rustup.rs) brings a
+Rust that is recent enough.
+
+| Distribution | Packages |
+|---|---|
+| Ubuntu, Debian | `build-essential curl git libclang-dev libfontconfig-dev libxkbcommon-x11-dev openssh-client pkg-config xz-utils` |
+| Fedora | `clang-devel curl fontconfig-devel gcc gcc-c++ git libxkbcommon-x11-devel openssh-clients tar xz` |
+| Arch | `base-devel clang curl fontconfig git libxkbcommon-x11 openssh` |
+
+[On Linux](#on-linux) lists what your desktop adds to it.
+
 On Windows use Visual Studio or its Build Tools with **Desktop development
 with C++**, and install LLVM for libclang. Run both commands in Git Bash,
 which comes with Git for Windows. A program built this way only starts on the
 machine that built it. For one to take elsewhere, build with `--release`.
 [On Windows](#on-windows) lists what works differently there.
 
-This build has been exercised on Apple Silicon and Windows 11. Linux still
-needs native verification.
+This build has been exercised on Apple Silicon, on Windows 11 and on several
+Linux desktops.
 
 ## Local data and recovery
 
 `catalog.sqlite3` lives next to `settings.json` in the desktop config folder.
-On macOS that is `~/Library/Application Support/omassh-desktop`, and on
-Windows `%APPDATA%\omassh-desktop`. Back it up with the app closed. It
-contains connection details, tunnel rules, snippet bodies, key paths and
-references to passwords. Scripts are stored in plain text. Treat the file as
-private. A backup does not include key files or passwords. If the database
-cannot be read or belongs to a newer version, Omassh leaves it alone. Restore
-a known good copy or update the app.
+On macOS that is `~/Library/Application Support/omassh-desktop`, on Linux
+`~/.config/omassh-desktop` and on Windows `%APPDATA%\omassh-desktop`. Back it
+up with the app closed. It contains connection details, tunnel rules, snippet
+bodies, key paths and references to passwords. Scripts are stored in plain
+text. Treat the file as private. A backup does not include key files or
+passwords. If the database cannot be read or belongs to a newer version,
+Omassh leaves it alone. Restore a known good copy or update the app.
 
 A failed save keeps the draft open. If another window saved first, reopen
 Omassh to load its changes. To try a scratch profile, set `OMASSH_APP_HOME`.
@@ -122,9 +133,10 @@ without agent forwarding, connection sharing or configured port forwards.
 The terminal supports scrollback, full-screen programs, terminal mouse
 reporting and composed text. Hold Shift to select text in a mouse-aware
 program. Copy sends only your selection to the clipboard. Remote OSC 52
-clipboard requests are disabled. Paste respects bracketed paste mode and
-is limited to 1 MiB. Ctrl+C, Ctrl+L, arrows and Escape go to the program.
-Use the zoom shortcut again to restore a zoomed SSH pane.
+clipboard requests are disabled. Paste respects bracketed paste mode and is
+limited to 1 MiB. On Linux the middle button pastes whatever was selected
+last, here or in another program. Ctrl+C, Ctrl+L, arrows and Escape go to the
+program. Use the zoom shortcut again to restore a zoomed SSH pane.
 
 ### Check a port
 
@@ -155,9 +167,12 @@ session holder stay out of this login. The terminal owns the session and
 its scrollback. It will not appear in the restored workspace.
 
 On macOS the first launch may ask for permission to control Terminal.
-Allow it in System Settings → Privacy & Security → Automation. Linux tries
-`x-terminal-emulator` and then GNOME Terminal, Konsole, kitty, Alacritty
-and xterm. Windows opens the SSH executable in your default terminal.
+Allow it in System Settings → Privacy & Security → Automation. On Linux it is
+the terminal named in `$TERMINAL`, then the desktop's own choice through
+`xdg-terminal-exec` or `x-terminal-emulator`, then the first one installed of
+GNOME Terminal, Ptyxis, Console, Konsole, Xfce Terminal, Ghostty, kitty,
+Alacritty, foot, WezTerm and xterm. Windows opens the SSH executable in your
+default terminal.
 
 ### Connection history
 
@@ -228,7 +243,7 @@ the trash icon or press Cmd/Ctrl+Shift+Backspace. Confirm the deletion.
 
 ## Files and transfers
 
-Press **Cmd+Shift+U** on macOS or **Ctrl+Shift+U** elsewhere, or click the
+Press **Cmd+Shift+U** on macOS or **Ctrl+Shift+Z** elsewhere, or click the
 folder next to **SSH**. The first time, Files offers the active terminal's
 host or opens a host picker. Use **Browse files on a host** in the command
 palette to pick another host. You can also press **Cmd/Ctrl+U** while
@@ -553,7 +568,7 @@ shows the focused pane until there is room again.
 | External terminal during new connection review | Cmd+E | Ctrl+E |
 | Connection history | Cmd+Y | Ctrl+Shift+Y |
 | SSH tunnels | Cmd+Shift+J | Ctrl+Shift+J |
-| Files and transfers | Cmd+Shift+U | Ctrl+Shift+U |
+| Files and transfers | Cmd+Shift+U | Ctrl+Shift+Z |
 | Snippets | Cmd+Shift+X | Ctrl+Shift+X |
 | Activity or return from a jump | Cmd+Shift+A | Ctrl+Shift+A |
 | Browse files during new connection review | Cmd+U | Ctrl+U |
@@ -780,6 +795,28 @@ such as `cmd-shift-p`, `ctrl-shift-p` or `f8`. Plain typing and ordinary
 shell controls such as Ctrl+C stay with the terminal. Clipboard, quit,
 numbered tab selection and local form or confirmation keys keep their
 separate behavior. Bindings only invoke the listed app commands.
+
+## On Linux
+
+Omassh runs on Wayland and on X11. It has been tried on GNOME, KDE Plasma,
+Hyprland, Sway, i3, Openbox and the window manager of Xfce. A few things are
+up to your desktop.
+
+- **A Vulkan driver.** Omassh draws with it. Most desktops come with one. If the
+  window does not open, install `mesa-vulkan-drivers`, or on Arch
+  `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`.
+- **The window frame.** Omassh asks to draw its own and puts the buttons your
+  desktop wants into its header. Double-click the header to maximize, or
+  right-click it for the window menu. Some window managers draw a title bar
+  above it regardless, and a tiling one shows no buttons at all.
+- **Fonts.** The terminal uses your desktop's `monospace` font and the rest its
+  `system-ui` font. `fc-match monospace` shows which one that is. Omassh reads
+  the choice when it starts.
+- **Saved passwords** need `secret-tool` and an unlocked keyring, such as GNOME
+  Keyring or KWallet. The package is `libsecret-tools` on Ubuntu and Debian and
+  `libsecret` elsewhere.
+- **Browsing for a key** opens the file picker of your desktop through
+  `xdg-desktop-portal`. Without it you can type the path.
 
 ## On Windows
 

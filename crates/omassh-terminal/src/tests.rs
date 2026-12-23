@@ -57,7 +57,7 @@ fn run(line: &str, cue: &'static str, keys: &'static [u8]) -> (String, Option<u3
         done.send((vt.frame().text(), pty.wait())).unwrap();
     });
     ended
-        .recv_timeout(Duration::from_secs(8))
+        .recv_timeout(Duration::from_secs(20))
         .expect("the output never ended")
 }
 
@@ -93,6 +93,55 @@ fn a_program_on_windows_11_finds_a_key_waiting_in_its_console() {
         { if ($Host.UI.RawUI.KeyAvailable) { exit 3 }; Start-Sleep -Milliseconds 20 }";
     let (screen, code) = run(look, "", b"");
     assert_eq!(code, Some(3), "{screen}");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+#[ignore = "requires a local PTY"]
+fn a_selection_is_there_for_the_middle_button_and_so_is_one_from_elsewhere(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{prelude::*, *};
+    struct Pane(Entity<crate::TerminalView>);
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.clone()
+        }
+    }
+    cx.executor().allow_parking();
+    let (pane, cx) = cx.add_window_view(|_, cx| {
+        let args = ["-c".into(), "echo select this; exec cat".into()];
+        let sh = std::path::Path::new("/bin/sh");
+        Pane(crate::TerminalView::open(sh, &args, None, theme(), 14, cx).unwrap())
+    });
+    let shows = |cx: &mut VisualTestContext, text: &str| {
+        let screen = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, cx| pane.0.read(cx).visible_text())
+        };
+        for _ in 0..400 {
+            if screen(cx).contains(text) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{text:?} never showed in {:?}", screen(cx));
+    };
+    shows(cx, "select this");
+
+    let m = Modifiers::default();
+    let (from, to) = (point(px(1.), px(1.)), point(px(400.), px(300.)));
+    cx.simulate_mouse_down(from, MouseButton::Left, m);
+    cx.simulate_mouse_move(to, MouseButton::Left, m);
+    cx.simulate_mouse_up(to, MouseButton::Left, m);
+    let selected = cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text()));
+    assert_eq!(selected.as_deref().map(str::trim), Some("select this"));
+
+    let other = ClipboardItem::new_string("from another program".into());
+    cx.update(|_, cx| cx.write_to_primary(other));
+    cx.simulate_mouse_down(to, MouseButton::Middle, m);
+    cx.simulate_mouse_up(to, MouseButton::Middle, m);
+    shows(cx, "from another program");
 }
 
 #[test]

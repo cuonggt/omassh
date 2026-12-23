@@ -1,11 +1,12 @@
 use super::*;
-use crate::{mock::Ink, theme::*, workspace::Layout};
+use crate::{frame::Frame, mock::Ink, theme::*, workspace::Layout};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 pub(crate) struct Tip(pub String, pub Colors);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .font_family(omassh_terminal::sans())
             .bg(rgb(self.1.raised))
             .text_color(rgb(self.1.text))
             .text_size(px(12.))
@@ -79,34 +80,84 @@ impl Shell {
             .tooltip(move |_, cx| cx.new(|_| Tip(name.into(), c)).into())
     }
 
-    fn drag_area(&self) -> Div {
-        spacer()
+    fn drag_area(&self, cx: &mut Context<Self>) -> Div {
+        let area = spacer()
             .h_full()
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |ev, w, _| {
+            .window_control_area(WindowControlArea::Drag);
+        if cfg!(any(target_os = "macos", windows)) {
+            return area.on_mouse_down(MouseButton::Left, |ev, w, _| {
                 if ev.click_count == 2 {
                     w.titlebar_double_click()
                 } else {
                     w.start_window_move()
                 }
-            })
+            });
+        }
+        area.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, ev: &MouseDownEvent, w, _| {
+                if ev.click_count == 2 {
+                    w.zoom_window()
+                } else {
+                    // A Linux desktop takes the mouse away the moment a move
+                    // starts, and with it the second click.
+                    this.drag = Some(Drag::Window)
+                }
+            }),
+        )
+        .on_mouse_down(MouseButton::Right, |ev, w, _| {
+            w.show_window_menu(ev.position)
+        })
+    }
+
+    fn window_buttons(&self, buttons: Vec<WindowButton>) -> impl Iterator<Item = Stateful<Div>> {
+        let c = self.prefs.colors();
+        buttons.into_iter().map(move |button| {
+            let (name, symbol, area) = match button {
+                WindowButton::Minimize => ("Minimize", Icon::Minus, WindowControlArea::Min),
+                WindowButton::Maximize => ("Maximize", Icon::Square, WindowControlArea::Max),
+                WindowButton::Close => ("Close window", Icon::Close, WindowControlArea::Close),
+            };
+            let element = row()
+                .id(name)
+                .role(Role::Button)
+                .aria_label(name)
+                .debug_selector(|| name.into())
+                .window_control_area(area)
+                .justify_center()
+                .hover(move |s| s.bg(rgb(c.hover)))
+                .child(icon(symbol).text_color(rgb(c.muted)))
+                .on_click(move |_, w, _| match button {
+                    WindowButton::Minimize => w.minimize_window(),
+                    WindowButton::Maximize => w.zoom_window(),
+                    WindowButton::Close => w.remove_window(),
+                });
+            if cfg!(windows) {
+                element.w(px(36.)).h_full()
+            } else {
+                element.size(px(26.)).rounded_full()
+            }
+        })
     }
 
     fn titlebar(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
-        let pad = if cfg!(target_os = "macos") && !window.is_fullscreen() {
+        let [before, after] = self.frame.buttons(window, cx);
+        let start = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             86.
         } else {
             12.
         };
+        let pad = start + 26. * before.len() as f32;
         let mut left = row()
             .w(px(if width > 0. { width } else { pad + 72. }))
             .h_full()
             .flex_none()
-            .pl(px(pad))
+            .pl(px(start))
             .pr(px(10.))
+            .children(self.window_buttons(before))
             .child(self.space_switcher(width - pad - 68., cx))
-            .child(self.drag_area().min_w(px(3.)))
+            .child(self.drag_area(cx).min_w(px(3.)))
             .child(self.tool("toggle", "Toggle sidebar", Icon::Panel, Cmd::Sidebar, cx));
         if width > 0. {
             left = left.child(self.tool(
@@ -194,7 +245,7 @@ impl Shell {
                 Cmd::Show(Overlay::New),
                 cx,
             ))
-            .child(self.drag_area().min_w(px(16.)))
+            .child(self.drag_area(cx).min_w(px(16.)))
             .child(
                 self.button(
                     "ssh-open",
@@ -256,31 +307,7 @@ impl Shell {
                 Cmd::Show(Overlay::Settings),
                 cx,
             ));
-        if cfg!(target_os = "windows") {
-            for (n, ic, area) in [
-                ("Minimize", Icon::Minus, WindowControlArea::Min),
-                ("Maximize", Icon::Square, WindowControlArea::Max),
-                ("Close window", Icon::Close, WindowControlArea::Close),
-            ] {
-                bar = bar.child(
-                    row()
-                        .id(n)
-                        .role(Role::Button)
-                        .aria_label(n)
-                        .window_control_area(area)
-                        .w(px(36.))
-                        .h_full()
-                        .justify_center()
-                        .hover(move |s| s.bg(rgb(c.hover)))
-                        .child(icon(ic).text_color(rgb(c.muted)))
-                        .on_click(move |_, w, _| match area {
-                            WindowControlArea::Min => w.minimize_window(),
-                            WindowControlArea::Max => w.zoom_window(),
-                            _ => w.remove_window(),
-                        }),
-                );
-            }
-        }
+        bar = bar.children(self.window_buttons(after));
         bar
     }
 
@@ -854,13 +881,7 @@ impl Shell {
             );
         }
         let font = self.prefs.font as f32;
-        let family = if cfg!(target_os = "macos") {
-            "Menlo"
-        } else if cfg!(windows) {
-            "Consolas"
-        } else {
-            "DejaVu Sans Mono"
-        };
+        let family = omassh_terminal::mono();
         let system = cx.text_system();
         let cell = system
             .em_advance(system.resolve_font(&gpui::font(family)), px(font))
@@ -1014,9 +1035,9 @@ impl Shell {
 
     fn modal(&mut self, overlay: Overlay, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
-        let mut base = div()
-            .absolute()
-            .inset_0()
+        let mut base = self
+            .frame
+            .round(div().absolute().inset_0())
             .flex()
             .justify_center()
             .items_start()
@@ -1245,9 +1266,10 @@ impl Shell {
 }
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frame = Frame::of(window);
         let size = window.viewport_size();
-        let w = f32::from(size.width);
-        let h = f32::from(size.height);
+        let w = f32::from(size.width) - self.frame.left - self.frame.right;
+        let h = f32::from(size.height) - self.frame.top - self.frame.bottom;
         let files_open = self.overlay == Some(Overlay::Files) && self.files.is_some();
         let sidebar = self.prefs.sidebar && (!files_open || w >= 960.);
         let sw = if sidebar {
@@ -1275,8 +1297,8 @@ impl Render for Shell {
         }
         let mut content = div()
             .relative()
-            .size_full()
             .bg(rgb(c.chrome))
+            .font_family(omassh_terminal::sans())
             .text_color(rgb(c.text))
             .text_size(px(13.))
             .track_focus(&self.focus)
@@ -1292,13 +1314,17 @@ impl Render for Shell {
                 }
             }))
             .on_key_down(cx.listener(Self::key_down))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
                 if !e.dragging() {
                     return;
                 }
-                let x = f32::from(e.position.x);
-                let y = f32::from(e.position.y);
+                let x = f32::from(e.position.x) - this.frame.left;
+                let y = f32::from(e.position.y) - this.frame.top;
                 match this.drag {
+                    Some(Drag::Window) => {
+                        this.drag = None;
+                        window.start_window_move();
+                    }
                     Some(Drag::SelectText(field)) => {
                         let index = this.field_index(field, e.position.x);
                         if let Some(editor) = &mut this.editor
@@ -1533,9 +1559,8 @@ impl Render for Shell {
         }
         if self.saving {
             content = content.child(
-                div()
-                    .absolute()
-                    .inset_0()
+                self.frame
+                    .round(div().absolute().inset_0())
                     .occlude()
                     .bg(rgba(0x06080f88))
                     .flex()
@@ -1557,6 +1582,6 @@ impl Render for Shell {
                     )),
             );
         }
-        content
+        self.frame.around(content, c)
     }
 }

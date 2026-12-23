@@ -8,6 +8,7 @@ mod editor;
 mod external;
 mod files;
 mod form;
+mod frame;
 mod history;
 mod import;
 mod input;
@@ -114,6 +115,7 @@ enum Cmd {
 }
 #[derive(Clone, Copy)]
 enum Drag {
+    Window,
     SelectText(Field),
     Sidebar,
     Divider {
@@ -172,6 +174,9 @@ struct Shell {
     window_active: bool,
     choice: usize,
     drag: Option<Drag>,
+    frame: frame::Frame,
+    /// Whether the desktop left the frame to us when the window opened.
+    framed_from_start: bool,
     tabs: ScrollHandle,
     picker: ScrollHandle,
     screens: HashMap<Id, ScrollHandle>,
@@ -235,6 +240,8 @@ impl Shell {
             picker: ScrollHandle::new(),
             screens: HashMap::new(),
             drag: None,
+            frame: Default::default(),
+            framed_from_start: true,
             marked: None,
         };
         shell.load_preferences(cx);
@@ -249,9 +256,28 @@ impl Shell {
             }
         })
         .detach();
+        // GPUI draws once before the desktop has said anything. This runs
+        // after its first answer.
+        cx.on_next_frame(window, |s, window, _| {
+            s.framed_from_start = frame::Frame::new(window.window_decorations()).ours;
+        });
+        // A Linux desktop can take the frame over, or hand it back, and change
+        // which buttons it wants while the window is open.
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
+            .detach();
         if shell.resume.is_some() {
             cx.observe_window_bounds(window, |s, window, _| {
-                let b = window.window_bounds().get_bounds();
+                // A window opens at the size it is given, shadow included. One
+                // that is handed the frame later gets the shadow on top, and
+                // would come back bigger every time.
+                let b = if s.framed_from_start {
+                    window.window_bounds()
+                } else {
+                    window.inner_window_bounds()
+                }
+                .get_bounds();
                 s.prefs.window = Some([
                     b.left().into(),
                     b.top().into(),
@@ -981,11 +1007,29 @@ impl Shell {
     }
 }
 
+/// Without a window there is only the terminal to say it in.
+fn give_up(reason: &str) -> ! {
+    eprintln!("{reason}");
+    std::process::exit(1)
+}
+
 fn main() {
     omassh_terminal::askpass::run_if_requested();
     omassh_terminal::holder::run_if_requested();
+    // GPUI panics when the display it was pointed at is gone.
+    if cfg!(target_os = "linux") {
+        std::panic::set_hook(Box::new(|info| {
+            let reason = info.payload_as_str().unwrap_or_default();
+            give_up(&format!(
+                "Omassh cannot reach your desktop. Check WAYLAND_DISPLAY and DISPLAY.\n{reason}"
+            ))
+        }));
+    }
     gpui_platform::application().run(move |cx| {
-        omassh_terminal::bind_keys(cx);
+        if cfg!(target_os = "linux") {
+            drop(std::panic::take_hook());
+        }
+        omassh_terminal::init(cx);
         cx.bind_keys([KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-q"
@@ -1023,11 +1067,25 @@ fn main() {
             app_owns_titlebar_drag: true,
             window_min_size: Some(size(px(740.), px(470.))),
             app_id: Some("dev.omassh.desktop".into()),
+            window_decorations: Some(WindowDecorations::Client),
             ..Default::default()
         };
+        // GPUI goes on without a window where it finds no display.
+        if cx.compositor_name() == "headless" {
+            give_up("Omassh needs a desktop. Neither WAYLAND_DISPLAY nor DISPLAY is set.");
+        }
         let _handle = cx
             .open_window(options, |window, cx| cx.new(|cx| Shell::new(window, cx)))
-            .expect("Could not open Omassh");
+            .unwrap_or_else(|error| {
+                let hint = if cfg!(target_os = "linux") {
+                    " Check that a Vulkan driver for your graphics card is installed."
+                } else {
+                    ""
+                };
+                give_up(&format!(
+                    "Omassh could not open its window.{hint}\n{error:#}"
+                ))
+            });
         _handle.update(cx, |s, _, cx| s.check_ssh(cx)).unwrap();
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         if !capture {

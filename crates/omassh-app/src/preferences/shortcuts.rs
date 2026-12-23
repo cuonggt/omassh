@@ -15,7 +15,9 @@ const OS: OperatingSystem = if MAC {
 };
 
 // Keep labels, file IDs and both platforms' defaults together. An empty
-// default leaves the action available for assignment in Settings.
+// default leaves the action available for assignment in Settings. Never use
+// Ctrl+Shift+U: IBus, which Ubuntu and Fedora run for everyone, takes it to
+// type a character by its number, and the app never sees it.
 macro_rules! commands {
     ($($v:ident, $id:literal, $name:literal, $mac:literal, $other:literal;)*) => {
         #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -57,7 +59,7 @@ commands! {
     Diagnostics, "ssh.diagnostics", "OpenSSH diagnostics", "cmd-shift-i", "ctrl-shift-i";
     Activity, "activity.toggle", "Activity", "cmd-shift-a", "ctrl-shift-a";
     Snippets, "snippet.list", "Snippets", "cmd-shift-x", "ctrl-shift-x";
-    Files, "files.toggle", "Files and transfers", "cmd-shift-u", "ctrl-shift-u";
+    Files, "files.toggle", "Files and transfers", "cmd-shift-u", "ctrl-shift-z";
     Tunnels, "tunnel.list", "SSH tunnels", "cmd-shift-j", "ctrl-shift-j";
     Spaces, "space.switch", "Switch space", "cmd-shift-space", "ctrl-shift-space";
     SpaceNew, "space.new", "New space", "", "";

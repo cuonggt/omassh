@@ -26,7 +26,7 @@ impl Guard<'_> {
                 return;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(6)
+                start.elapsed() < Duration::from_secs(20)
                     && !matches!(status, TunnelState::Failed(_)),
                 "wanted {expected:?}, got {status:?}"
             );

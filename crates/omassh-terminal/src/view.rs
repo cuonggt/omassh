@@ -22,7 +22,9 @@ use std::{ffi::OsString, path::Path};
 
 actions!(terminal, [Copy, Paste]);
 
-pub fn bind_keys(cx: &mut App) {
+/// Call it once, before the first terminal opens.
+pub fn init(cx: &mut App) {
+    crate::fonts::choose(cx);
     let (copy, paste) = if cfg!(target_os = "macos") {
         ("cmd-c", "cmd-v")
     } else {
@@ -325,13 +327,7 @@ impl TerminalView {
     }
 
     fn font(&self, bold: bool, italic: bool) -> Font {
-        let mut f = font(if cfg!(target_os = "macos") {
-            "Menlo"
-        } else if cfg!(windows) {
-            "Consolas"
-        } else {
-            "DejaVu Sans Mono"
-        });
+        let mut f = font(crate::mono());
         // Ligatures off: `->` as one glyph misplaces the cell grid.
         f.features = FontFeatures(Arc::new(vec![("calt".into(), 0), ("liga".into(), 0)]));
         f.weight = if bold {
@@ -505,16 +501,48 @@ impl TerminalView {
         Ok(())
     }
 
-    fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        let item = cx.read_from_clipboard();
+        self.paste_item(item, window, cx);
+    }
+
+    fn paste_item(
+        &mut self,
+        item: Option<ClipboardItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(text) = item.and_then(|item| item.text()) {
             if text.len() > 1024 * 1024 {
-                _window.play_system_bell();
+                window.play_system_bell();
                 return;
             }
             let bytes = self.vt().paste_bytes(&text);
             self.input(&bytes, cx);
         }
     }
+
+    /// Linux keeps whatever was selected last, in any program, apart from the
+    /// clipboard. The middle button pastes it.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn share_selection(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self.vt().selection_text() {
+            cx.write_to_primary(ClipboardItem::new_string(text));
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn paste_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let item = cx.read_from_primary();
+        self.paste_item(item, window, cx);
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn share_selection(&self, _: &mut Context<Self>) {}
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn paste_selection(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 
     // ---- mouse ----
 
@@ -564,6 +592,8 @@ impl TerminalView {
             );
             self.vt().select(Select::Press, col, row, x, y, cw, ch);
             cx.notify();
+        } else if ev.button == MouseButton::Middle {
+            self.paste_selection(window, cx);
         }
     }
 
@@ -625,7 +655,15 @@ impl TerminalView {
                 f32::from(self.cell.height) * self.vt().rows as f32,
             );
             self.vt().select(Select::Release, col, row, x, y, cw, ch);
+            self.share_selection(cx);
             cx.notify();
+        }
+    }
+
+    /// A selection dragged past the edge ends there too.
+    fn mouse_up_out(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pressed == Some(ev.button) {
+            self.mouse_up(ev, window, cx);
         }
     }
 
@@ -1085,6 +1123,7 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up_out))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))

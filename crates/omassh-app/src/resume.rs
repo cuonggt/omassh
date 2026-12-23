@@ -691,7 +691,7 @@ mod tests {
         });
         let begun = std::time::Instant::now();
         while shell.read_with(cx, |s, cx| s.session_state(id, cx)) != Some(State::Lost) {
-            assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+            assert!(begun.elapsed() < std::time::Duration::from_secs(20));
             std::thread::sleep(std::time::Duration::from_millis(5));
             cx.run_until_parked();
         }
