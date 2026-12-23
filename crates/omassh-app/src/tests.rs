@@ -1,5 +1,7 @@
 use super::{Overlay, Shell};
-use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    KeyDownEvent, Keystroke, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+};
 
 fn click(cx: &mut VisualTestContext, label: &'static str) {
     let bounds = cx
@@ -165,6 +167,40 @@ fn keys(cx: &mut VisualTestContext, mac: &str, other: &str) {
         mac
     } else {
         other
+    });
+}
+
+/// Types `text` with AltGr held, which Windows reports as Ctrl+Alt.
+fn altgr(cx: &mut VisualTestContext, key: &str, text: &str) {
+    cx.simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                alt: true,
+                ..Default::default()
+            },
+            key: key.into(),
+            key_char: Some(text.into()),
+        },
+        is_held: false,
+        prefer_character_input: true,
+    });
+    cx.simulate_input(text);
+}
+
+#[gpui::test]
+fn characters_typed_with_altgr_are_never_shortcuts(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    keys(cx, "cmd-n", "ctrl-shift-n");
+    // On a Polish keyboard. Ctrl with these letters selects everything,
+    // copies, starts a credential and saves.
+    for (key, text) in [("a", "ą"), ("c", "ć"), ("n", "ń"), ("s", "ś")] {
+        altgr(cx, key, text);
+    }
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert_eq!(e.value(Field::Name), "ąćńś");
+        assert!(e.errors.is_empty());
     });
 }
 
@@ -671,19 +707,15 @@ fn choosing_an_ssh_destination_always_reviews_before_starting_a_process(cx: &mut
     });
 }
 
-#[cfg(unix)]
 #[gpui::test]
 #[ignore = "requires OpenSSH, a local PTY and loopback"]
 fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut TestAppContext) {
     use crate::catalog::{Host, Profile};
-    use omassh_loopback::{Login, Server};
+    use omassh_loopback::{CLIENT, Login, Server};
     use std::time::{Duration, Instant};
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let scratch = dir.path().join("home");
-    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-        .create(&scratch)
-        .unwrap();
-    let server = Server::start(&scratch, Login::Key);
+    let dir = omassh_loopback::scratch();
+    let scratch = dir.path();
+    let server = Server::start(scratch, Login::Key);
     let port = server.port;
     cx.executor().allow_parking();
     cx.update(omassh_terminal::bind_keys);
@@ -694,7 +726,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
     let report = crate::openssh::isolated_report();
     assert_eq!(
         report.client.as_ref().unwrap().executable,
-        std::path::Path::new("/usr/bin/ssh")
+        std::path::Path::new(CLIENT)
     );
     cx.update(|_, cx| {
         shell.update(cx, |s, cx| {
@@ -817,6 +849,11 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
     cx.simulate_input("confirmed");
     cx.simulate_keystrokes("enter");
     wait(cx, "\npaste-confirmed\n");
+    // Taken for Ctrl+C, this would throw the line away.
+    cx.simulate_input("echo zosta");
+    altgr(cx, "c", "ć");
+    cx.simulate_keystrokes("enter");
+    wait(cx, "\nzostać\n");
     cx.simulate_input(
         "token=omassh; printf 'tty=%s %s\\n' \"$TERM\" \"$(tty)\"; stty size; echo ready-$token",
     );
@@ -896,11 +933,21 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
     keys(cx, "cmd-b", "ctrl-shift-b");
     keys(cx, "cmd-shift-p", "ctrl-shift-p");
     cx.simulate_keystrokes("e c h o escape");
-    cx.simulate_input("stty size; echo $token-alive");
-    cx.simulate_keystrokes("enter");
-    let after = wait(cx, "omassh-alive");
-    assert!(dimensions(&after).unwrap().1 > original.1);
-    assert!(!after.contains("echostty"));
+    // On Windows ssh hears of a new size beside the keys, not in line with
+    // them, so the first answer can still be the old one.
+    let mut wider = false;
+    for attempt in 1..=20 {
+        cx.simulate_input(&format!("stty size; echo $token-alive{attempt}"));
+        cx.simulate_keystrokes("enter");
+        let after = wait(cx, &format!("omassh-alive{attempt}"));
+        assert!(!after.contains("echostty"));
+        wider = dimensions(&after).unwrap().1 > original.1;
+        if wider {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(wider);
     cx.simulate_input("printf '\\033]52;c;YmFk\\007'; echo $((21*2))");
     cx.simulate_keystrokes("enter");
     wait(cx, "\n42\n");
@@ -1151,7 +1198,6 @@ fn browsing_for_a_key_validates_the_file_without_saving_the_draft(cx: &mut TestA
     }
 }
 
-#[cfg(unix)]
 #[gpui::test]
 #[ignore = "requires ssh-keygen and a local PTY"]
 fn keygen_uses_an_ephemeral_terminal_and_only_fills_in_the_path(cx: &mut TestAppContext) {
@@ -1218,8 +1264,11 @@ fn keygen_uses_an_ephemeral_terminal_and_only_fills_in_the_path(cx: &mut TestApp
     }
     let public = std::fs::read_to_string(path.with_extension("pub")).unwrap();
     assert!(public.starts_with("ssh-ed25519 "));
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
     shell.read_with(cx, |s, _| {
         assert!(s.terminals.is_empty());
         assert!(s.history.is_empty());

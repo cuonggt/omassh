@@ -3,7 +3,6 @@ use super::{
     transfer::{CopySpec, Outcome},
     worker::{Event, Launch, Request},
 };
-#[cfg(unix)]
 use crate::catalog::{Catalog, Host, Profile};
 use crate::{connect, mock};
 
@@ -24,9 +23,14 @@ fn only_one_path_component_can_cross_between_panes() {
         assert!(Side::Local.join("/home", name).is_err());
     }
     assert_eq!(
-        Side::Remote.join("/", "résumé $*.pdf").unwrap(),
-        "/résumé $*.pdf"
+        Side::Remote.join("/", "résumé $'.pdf").unwrap(),
+        "/résumé $'.pdf"
     );
+    // Windows has no way to keep a file under these names.
+    for name in ["a*", "a:b", "what?", "NUL", "com1.txt", "dot."] {
+        let kept = Side::Remote.join("/", name).is_ok();
+        assert_eq!(kept, !cfg!(windows), "{name}");
+    }
     assert_eq!(Side::Remote.parent("/home"), "/");
     assert_eq!(Side::Remote.parent("/"), "/");
 }
@@ -55,7 +59,6 @@ fn subsystem_keeps_inherited_route_without_a_terminal_or_forwarding() {
     assert!(!args.iter().any(|v| v == "-tt" || v == "-N"))
 }
 
-#[cfg(unix)]
 fn event(w: &super::worker::Worker) -> Event {
     futures_lite::future::block_on(futures_lite::future::or(
         async { w.events.recv().await.expect("worker stopped") },
@@ -66,23 +69,35 @@ fn event(w: &super::worker::Worker) -> Event {
     ))
 }
 
-#[cfg(unix)]
+/// Something a copy has to step over, never follow.
+fn link(to: &std::path::Path, at: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    // A symbolic link needs special rights on Windows. A junction does not.
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([at, to])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
 #[test]
 #[ignore = "requires OpenSSH and private loopback sockets"]
 fn loopback_sftp_transfers_and_recovers() {
     use super::{transfer::Cancel, worker};
-    use omassh_loopback::{Login, Server};
-    use std::{fs, os::unix::fs::PermissionsExt};
-    let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let profile = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(temp.path())
-        .unwrap();
+    use omassh_loopback::{CLIENT, Login, Server};
+    use std::fs;
+    let temp = omassh_loopback::scratch();
+    let profile = tempfile::tempdir_in(temp.path()).unwrap();
     let local = tempfile::tempdir_in(temp.path()).unwrap();
     let dir = local.path();
     let server = Server::start(profile.path(), Login::Key);
     let port = server.port;
-    let remote = server.files.to_str().unwrap().to_owned();
     let mut catalog = Catalog::default();
     let id = catalog.allocate();
     catalog.put_host(
@@ -112,16 +127,19 @@ fn loopback_sftp_transfers_and_recovers() {
         ],
     );
     let launch = Launch {
-        client: "/usr/bin/ssh".into(),
+        client: CLIENT.into(),
         args,
         saved: None,
         login: String::new(),
     };
     let w = worker::start(launch.clone()).unwrap();
-    match event(&w) {
-        Event::Ready(p) => assert_eq!(p, remote),
+    let remote = match event(&w) {
+        Event::Ready(path) => path,
         e => panic!("{e:?}"),
-    }
+    };
+    // The server Windows borrows spells this folder its own way.
+    #[cfg(unix)]
+    assert_eq!(remote, server.files.to_str().unwrap());
     let root = dir.to_str().unwrap();
     let send = |from: Side, name: &str, kind, approved, cancel_after_start| {
         let (a, b) = if from == Side::Local {
@@ -208,7 +226,7 @@ fn loopback_sftp_transfers_and_recovers() {
     fs::create_dir_all(tree.join("src/empty")).unwrap();
     fs::write(tree.join("src/data"), b"contents").unwrap();
     fs::write(tree.join("zero"), b"").unwrap();
-    std::os::unix::fs::symlink(&tree, tree.join("loop")).unwrap();
+    link(&tree, &tree.join("loop"));
     let (out, p) = send(upload, "project", Kind::Folder, None, false);
     assert_eq!(out, Outcome::Done);
     assert_eq!((p.files, p.bytes, p.skipped), (2, 8, 1));

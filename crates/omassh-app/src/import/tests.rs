@@ -251,28 +251,25 @@ fn a_missing_config_or_a_failed_save_explains_itself_and_adds_nothing(cx: &mut T
     });
 }
 
-#[cfg(unix)]
 #[gpui::test]
 #[ignore = "requires OpenSSH, a local PTY and loopback"]
 fn an_imported_host_logs_in_with_what_its_config_says(cx: &mut TestAppContext) {
     use omassh_loopback::{Login, Server};
     use std::time::{Duration, Instant};
-    let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let dir = temp.path().join("home");
-    std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
-        .create(&dir)
-        .unwrap();
-    let server = Server::start(&dir, Login::Key);
+    let temp = omassh_loopback::scratch();
+    let dir = temp.path();
+    let server = Server::start(dir, Login::Key);
     // The app is never told any of this. It only learns the name.
     let config = format!(
         "Include \"{0}/ssh_config\"\n\
          Host imported\n  HostName 127.0.0.1\n  Port {1}\n  User tester\n\
          \x20 IdentityFile \"{0}/test-key\"\n  IdentitiesOnly yes\n",
-        dir.display(),
+        // A backslash escapes what follows it in this file.
+        dir.display().to_string().replace('\\', "/"),
         server.port
     );
     cx.executor().allow_parking();
-    let (shell, cx) = start(cx, &dir, Some(&config));
+    let (shell, cx) = start(cx, dir, Some(&config));
     cx.update(|_, cx| {
         shell.update(cx, |s, _| {
             s.database = Database::Demo;

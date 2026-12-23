@@ -1,7 +1,6 @@
 use super::*;
 use crate::vt::Vt;
 use std::{
-    net::Shutdown,
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, SyncSender},

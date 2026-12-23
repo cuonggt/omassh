@@ -19,6 +19,32 @@ fn version_keeps_only_the_openssh_identifier() {
 }
 
 #[test]
+fn only_microsofts_client_looks_for_an_agent_that_nobody_named() {
+    let client = |version: &str| Client {
+        executable: PathBuf::new(),
+        version: version.into(),
+        source: Source::Path,
+    };
+    for (version, expected) in [
+        // There is no helper to ask here, and it only notices if it wants one.
+        ("OpenSSH_for_Windows_9.5p2", Agent::MissingHelper),
+        ("OpenSSH_10.6p2", Agent::NoSocket),
+    ] {
+        let environment = Environment {
+            path: None,
+            socket: None,
+            fallback: vec![],
+        };
+        let service = client(version).microsoft();
+        assert_eq!(
+            future::block_on(environment.agent(None, service)),
+            expected,
+            "{version}"
+        );
+    }
+}
+
+#[test]
 fn an_unsuccessful_listing_is_not_enough_to_call_an_agent_empty() {
     let mut reply = Response {
         code: Some(1),

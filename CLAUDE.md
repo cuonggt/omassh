@@ -43,10 +43,13 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
   them, and passes without having logged in anywhere.
 - **No Docker and no external hosts.** Anything needing a server starts one
   from `omassh-loopback` inside the test, with a login made for that one run.
-- **CI runs all of it on every push**, on Linux and macOS, with the
+- **CI runs all of it on every push**, on Linux, macOS and Windows, with the
   `#[ignore]`d tests included: `.github/workflows/test.yml`, which also lists
-  the packages Linux needs. Windows is not covered. The Rust version is pinned
-  there, so a new release's lints arrive when that line changes.
+  the packages Linux needs. The Rust version is pinned there, so a new
+  release's lints arrive when that line changes.
+- **On Windows, Git for Windows in its default folder.** `omassh-loopback`
+  borrows its shell and SFTP server, because Windows has neither. The client
+  under test stays the one that comes with Windows.
 
 ## Architecture
 
@@ -75,6 +78,15 @@ and outlives the window. `main` hands over to it before GPUI starts. Its
 directory name hashes the profile path, so a copied layout cannot adopt
 another profile's shells. A holder left running can be older than the code you
 are editing, and `VERSION` in that module is the handshake between the two.
+
+**A Windows console has to be answered and closed.** It asks where the cursor
+is before it lets a program write anything, so whoever reads a `Pty` must send
+back what `take_replies` returns. It also outlives its program, and only
+closing it ends the output, which `Pty` does itself. `Pty` presses Shift in it
+once as well, because the ssh that comes with Windows can hang after a login
+when no input is waiting. Local sockets differ too: a process that exits
+without shutting its connection down takes back whatever the other side had
+not read yet.
 
 **A catalog is saved whole.** `Store::save` validates the complete graph and
 commits it in one transaction, refusing if another window saved first. The UI

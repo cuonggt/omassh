@@ -12,10 +12,20 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8], new: bool) -> io::Result<()>
     tmp.as_file().sync_all()?;
     if new {
         tmp.persist_noclobber(path)?;
+        Ok(())
     } else {
-        tmp.persist(path)?;
+        replace(tmp.into_temp_path(), path)
     }
-    Ok(())
+}
+
+/// Puts a finished file in place of another. `persist` cannot do that on
+/// Windows while anyone has the old one open, and this app itself reads its
+/// settings once a second. The standard library's rename can.
+pub(crate) fn replace(finished: tempfile::TempPath, path: &Path) -> io::Result<()> {
+    let finished = finished.keep()?;
+    fs::rename(&finished, path).inspect_err(|_| {
+        let _ = fs::remove_file(&finished);
+    })
 }
 
 #[derive(Clone, Debug)]

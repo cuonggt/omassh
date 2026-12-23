@@ -61,6 +61,7 @@ impl Shell {
     }
 
     pub(crate) fn agent_hint(&self) -> &'static str {
+        let named = self.ssh.as_ref().is_some_and(|r| r.socket_set);
         match self.ssh.as_ref().map(|r| r.agent) {
             None => "Checking the SSH agent for this app…",
             Some(Agent::Available) => {
@@ -72,6 +73,10 @@ impl Shell {
             }
             Some(Agent::MissingHelper) => {
                 "Install ssh-add with your OpenSSH client and check again."
+            }
+            // The service that Windows comes with, which starts out disabled.
+            Some(Agent::Unreachable) if !named => {
+                "Turn on the OpenSSH Authentication Agent service in Windows, then check again."
             }
             Some(Agent::Unreachable) => {
                 "Start your agent or check the desktop session’s agent settings, then relaunch Omassh."
@@ -208,8 +213,8 @@ impl Shell {
             };
             let socket = if r.socket_set {
                 "Set at launch"
-            } else if cfg!(windows) {
-                "Unset · Checking the default pipe"
+            } else if r.client.as_ref().is_ok_and(|c| c.microsoft()) {
+                "Unset · Using the Windows service"
             } else {
                 "Unset"
             };

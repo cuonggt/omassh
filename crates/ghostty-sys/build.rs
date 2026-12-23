@@ -32,6 +32,11 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=ZIG");
 
+    // Ghostty's SIMD paths are C++ that includes Visual Studio's headers, and
+    // each new Visual Studio turns away the clang inside an older Zig. The
+    // same code in Zig alone reads output within a tenth as fast.
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+
     let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
     let status = Command::new(&zig)
         .current_dir(&src)
@@ -47,6 +52,7 @@ fn main() {
             "-Dtarget={}",
             zig_target(&std::env::var("TARGET").unwrap())
         ))
+        .arg(format!("-Dsimd={}", !msvc))
         .arg("--prefix")
         .arg(out.join("zig-out"))
         .arg("--cache-dir")
@@ -61,7 +67,7 @@ fn main() {
     // Only the static archive in the search path, so the linker can't pick the shared one.
     let lib = out.join("lib");
     std::fs::create_dir_all(&lib).unwrap();
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+    if msvc {
         std::fs::copy(
             out.join("zig-out/lib/ghostty-vt-static.lib"),
             lib.join("ghostty-vt.lib"),

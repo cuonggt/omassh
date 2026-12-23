@@ -1,7 +1,6 @@
-#![cfg(unix)]
 // Exercise the packaged askpass entry point with a one-use fixture secret.
 // The test never accesses the operator's keychain, ssh config or agent.
-use omassh_loopback::{Login, Server, free_port};
+use omassh_loopback::{CLIENT, Login, Server, free_port, scratch};
 use omassh_terminal::{Rgb, TerminalView, Theme, askpass::Password};
 use std::{
     path::Path,
@@ -33,8 +32,9 @@ fn wait_for(
         }
         assert!(
             start.elapsed() < Duration::from_secs(8),
-            "Timed out in state {:?}",
-            cx.update(|cx| view.read(cx).state)
+            "Timed out in state {:?}, showing {:?}",
+            cx.update(|cx| view.read(cx).state),
+            cx.update(|cx| view.read(cx).visible_text())
         );
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -54,13 +54,8 @@ enum Mode {
 
 fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
     use omassh_terminal::holder::{Endpoint, State};
-    use std::os::unix::fs::DirBuilderExt;
-    let tmp = tempfile::tempdir_in("/tmp").unwrap();
-    let home = tmp.path().join("private");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&home)
-        .unwrap();
+    let tmp = scratch();
+    let home = tmp.path().to_owned();
     let server = Server::start(&home, Login::Password);
     let password = Password {
         helper: env!("CARGO_BIN_EXE_omassh-app").into(),
@@ -120,7 +115,7 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
             .launch_tunnel(
                 &home,
                 Path::new(env!("CARGO_BIN_EXE_omassh-app")),
-                Path::new("/usr/bin/ssh"),
+                Path::new(CLIENT),
                 &args,
                 Some(password),
             )
@@ -144,7 +139,7 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
             .launch(
                 &home,
                 Path::new(env!("CARGO_BIN_EXE_omassh-app")),
-                Path::new("/usr/bin/ssh"),
+                Path::new(CLIENT),
                 &args,
                 Some(password),
                 theme.clone(),
@@ -219,15 +214,7 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
         wait_for(cx, &missing, |t| t.state == State::Lost);
     } else {
         let view = cx.update(|cx| {
-            TerminalView::open(
-                Path::new("/usr/bin/ssh"),
-                &args,
-                Some(password),
-                theme,
-                14,
-                cx,
-            )
-            .unwrap()
+            TerminalView::open(Path::new(CLIENT), &args, Some(password), theme, 14, cx).unwrap()
         });
         wait_for(cx, &view, |t| t.visible_text().contains("omassh $"));
         cx.update(|cx| view.update(cx, |t, _| t.stop()));

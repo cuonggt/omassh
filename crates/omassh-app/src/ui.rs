@@ -615,19 +615,26 @@ impl Shell {
         .size_full()
     }
 
+    /// A session that is gone and left nothing to read has a message in place
+    /// of its terminal. Keys sent to a terminal nobody sees reach no one, not
+    /// even the shortcuts.
+    fn terminal_replaced(&self, id: Id, cx: &App) -> bool {
+        matches!(
+            self.session_state(id, cx),
+            Some(State::Ended(_) | State::Lost | State::Unavailable)
+        ) && self
+            .terminals
+            .get(&id)
+            .is_none_or(|t| t.read(cx).visible_text().trim().is_empty())
+    }
+
     fn pane(&self, id: Id, b: Rect, split: bool, zoom: bool, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
         let s = &self.ws.sessions[&id];
         let h = &s.connection;
         let active = self.ws.active() == Some(id);
         let state = self.session_state(id, cx);
-        let empty_terminal = matches!(
-            state,
-            Some(State::Ended(_) | State::Lost | State::Unavailable)
-        ) && self
-            .terminals
-            .get(&id)
-            .is_none_or(|t| t.read(cx).visible_text().trim().is_empty());
+        let empty_terminal = self.terminal_replaced(id, cx);
         let compact = b.w < 480.;
         let mut header = row()
             .h(px(38.))
@@ -1253,7 +1260,11 @@ impl Render for Shell {
             .keygen
             .as_ref()
             .and_then(keys::Generator::terminal)
-            .or_else(|| self.terminal().filter(|_| self.overlay.is_none()))
+            .or_else(|| {
+                let id = self.ws.active()?;
+                let shown = self.overlay.is_none() && !self.terminal_replaced(id, cx);
+                self.terminals.get(&id).filter(|_| shown)
+            })
             .map(|t| t.read(cx).focus_handle())
             .unwrap_or_else(|| self.focus.clone());
         if !focus.is_focused(window) {

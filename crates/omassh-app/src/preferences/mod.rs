@@ -8,8 +8,8 @@ mod tests;
 mod view;
 
 use crate::{Cmd, Overlay, Shell, workspace};
-pub(crate) use files::write_file;
 use files::{Paths, Snapshot};
+pub(crate) use files::{replace, write_file};
 use gpui::{Context, EntityInputHandler, KeyDownEvent, Keystroke, ScrollHandle, Window};
 pub use palette::Palette;
 use shortcuts::Keymap;
@@ -219,12 +219,14 @@ impl Shell {
     }
 
     pub fn shortcut_rows(&self) -> Vec<Shortcut> {
+        // keys.json joins the keys with hyphens, and a label does not.
+        let query = self.query.replace('-', " ");
         let mut entries: Vec<_> = Shortcut::ALL
             .iter()
             .copied()
             .filter_map(|a| {
                 let text = format!("{} {} {}", a.label(), a.id(), self.preferences.keys.hint(a));
-                workspace::score(&text, &self.query).map(|score| (score, a))
+                workspace::score(&text, &query).map(|score| (score, a))
             })
             .collect();
         entries.sort_by_key(|item| item.0);

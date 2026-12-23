@@ -32,15 +32,19 @@ impl Channel {
         if password.value.is_empty() || password.value.contains(['\0', '\r', '\n']) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        let root = crate::sockets();
         #[cfg(unix)]
         let dir = {
             use std::os::unix::fs::PermissionsExt;
             tempfile::Builder::new()
                 .permissions(std::fs::Permissions::from_mode(0o700))
-                .tempdir_in("/tmp")?
+                .tempdir_in(root)?
         };
         #[cfg(windows)]
-        let dir = tempfile::tempdir()?;
+        let dir = {
+            std::fs::create_dir_all(&root)?;
+            tempfile::tempdir_in(root)?
+        };
         let helper = password.helper.clone();
         let path = dir.path().join("prompt");
         let listener = UnixListener::bind(&path)?;

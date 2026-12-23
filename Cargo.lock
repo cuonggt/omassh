@@ -4339,6 +4339,7 @@ dependencies = [
  "async-process",
  "blocking",
  "dirs",
+ "embed-resource",
  "futures-lite",
  "gpui-pre",
  "gpui-pre-platform",
@@ -4378,6 +4379,7 @@ version = "0.1.0"
 dependencies = [
  "portable-pty",
  "russh",
+ "tempfile",
  "tokio",
  "uuid",
 ]
@@ -4388,6 +4390,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "dirs",
  "ghostty-sys",
  "gpui-pre",
  "libc",
@@ -4398,6 +4401,7 @@ dependencies = [
  "tempfile",
  "uds_windows",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

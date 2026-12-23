@@ -105,6 +105,39 @@ fn theme_directory_swap_is_detected_without_a_timestamp_or_generation_change() {
 }
 
 #[test]
+fn settings_can_be_saved_while_something_is_reading_them() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let saved = AtomicBool::new(false);
+    write_file(&path, b"first", true).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !saved.load(Ordering::Relaxed) {
+                assert!([&b"first"[..], b"again"].contains(&&*fs::read(&path).unwrap()));
+            }
+        });
+        let results: Vec<_> = (0..200)
+            .map(|_| write_file(&path, b"again", false))
+            .collect();
+        saved.store(true, Ordering::Relaxed);
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+    });
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_shortcut_is_labelled_with_the_names_on_the_keys() {
+    let map = Keymap::parse(br#"{"global":{"alt-up":"tab.prev","f8":"tab.next"}}"#).unwrap();
+    assert_eq!(map.hint(Shortcut::TabNext), "F8");
+    if !cfg!(target_os = "macos") {
+        assert_eq!(map.hint(Shortcut::Hosts), "Ctrl Shift K");
+        assert_eq!(map.hint(Shortcut::Spaces), "Ctrl Shift Space");
+        assert_eq!(map.hint(Shortcut::TabPrev), "Alt Up");
+    }
+}
+
+#[test]
 fn keys_are_scoped_and_conflicts_or_unsafe_edits_fail_as_a_unit() {
     let file = br#"{"global":{"f7":"app.palette"},"terminal":{"f7":"terminal.search"}}"#;
     let map = Keymap::parse(file).unwrap();

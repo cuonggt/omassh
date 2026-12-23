@@ -331,7 +331,6 @@ mod tests {
         assert!(target.jump.is_none());
     }
 
-    #[cfg(unix)]
     #[test]
     fn custom_proxy_and_unresolved_jump_do_not_touch_a_local_listener() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -340,7 +339,7 @@ mod tests {
         for proxy in ["ProxyCommand false", "ProxyJump one,two", "ProxyJump none"] {
             let args = [
                 "-F",
-                "/dev/null",
+                "none",
                 "-o",
                 proxy,
                 "-p",
@@ -350,7 +349,7 @@ mod tests {
             ]
             .map(Into::into);
             let result = futures_lite::future::block_on(super::check(
-                std::path::Path::new("/usr/bin/ssh"),
+                std::path::Path::new(omassh_loopback::CLIENT),
                 &args,
                 true,
             ));

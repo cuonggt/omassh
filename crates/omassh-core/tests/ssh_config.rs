@@ -18,6 +18,12 @@ fn load(dir: &Path, files: &[(&str, &str)]) -> Result<Vec<Alias>, &'static str> 
     read(&dir.join("config"), Some(dir))
 }
 
+const SSH: &str = if cfg!(windows) {
+    r"C:\Windows\System32\OpenSSH\ssh.exe"
+} else {
+    "/usr/bin/ssh"
+};
+
 fn names(found: &[Alias]) -> Vec<&str> {
     found.iter().map(|a| a.name.as_str()).collect()
 }
@@ -43,15 +49,15 @@ fn every_plain_name_is_a_machine_and_a_pattern_is_only_settings() {
     assert_eq!(hosts[2].route, Route::Jump("ops@edge:2222".into()));
 }
 
-#[cfg(unix)]
 #[test]
 fn each_name_leads_where_ssh_says_it_does() {
     use std::{collections::HashMap, process::Command};
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().canonicalize().unwrap();
+    let dir = temp.path();
+    let folder = dir.to_str().unwrap();
     let config = [
         "Include ",
-        dir.to_str().unwrap(),
+        folder,
         "/team/*.conf\n",
         r#"
 HOST = "quoted" tabbed # not-a-host
@@ -95,14 +101,14 @@ Host jumps
   ProxyJump ops@edge:2222 # the far side
 Host outer
   Include "#,
-        dir.to_str().unwrap(),
+        folder,
         "/only-for-outer\nHost * !first !mixed\n  ProxyJump bastion\n",
     ]
     .concat()
     // Editors on Windows leave these, and ssh ignores them.
     .replace("bob\n", "bob\r\n");
     let hosts = load(
-        &dir,
+        dir,
         &[
             ("config", config.as_str()),
             ("team/a.conf", "Port 2999\nHost team\n  HostName 10.2.0.1\n"),
@@ -133,7 +139,7 @@ Host outer
         ]
     );
     let ask = |name: &str| -> HashMap<String, String> {
-        let out = Command::new("/usr/bin/ssh")
+        let out = Command::new(SSH)
             .arg("-F")
             .arg(dir.join("config"))
             .args(["-G", name])
@@ -181,13 +187,14 @@ Host outer
 #[test]
 fn included_files_are_found_from_the_config_folder_and_the_home_folder() {
     let temp = tempfile::tempdir().unwrap();
+    // Microsoft's ssh takes either slash after the `~`.
+    let tools = if cfg!(windows) { r"~\tools" } else { "~/tools" };
+    let config =
+        format!("Include parts/* nowhere\ninclude {tools}/ssh_config \"with space\"\nHost last\n");
     let hosts = load(
         temp.path(),
         &[
-            (
-                "config",
-                "Include parts/* nowhere\ninclude ~/tools/ssh_config \"with space\"\nHost last\n",
-            ),
+            ("config", config.as_str()),
             ("parts/20-home", "Host home\n"),
             ("parts/10-work", "Host work\nInclude parts/deeper/more\n"),
             ("parts/.draft", "Host draft\n"),

@@ -8,7 +8,7 @@ pub use client::State;
 pub(crate) use client::{Link, Reader};
 pub use tunnel::{Failure, TunnelState};
 
-use crate::{Theme, askpass::Password};
+use crate::{Theme, askpass::Password, sockets};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,6 +22,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Read, Write},
+    net::Shutdown,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -91,11 +92,7 @@ impl Endpoint {
         hash.update(profile.as_os_str().as_encoded_bytes());
         hash.update(self.0.as_bytes());
         let name = format!("omassh-{:x}", hash.finalize());
-        #[cfg(unix)]
-        let root = PathBuf::from("/tmp");
-        #[cfg(windows)]
-        let root = std::env::temp_dir();
-        root.join(&name[..39])
+        sockets().join(&name[..39])
     }
 
     /// Use an anonymous pipe for the capability and any one-use password.
@@ -148,13 +145,10 @@ impl Endpoint {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000 | 0x00000200);
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         let dir = self.dir(profile);
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        builder.mode(0o700);
-        builder.create(&dir)?;
+        create_private(&dir)?;
         let result = (|| -> Result<()> {
             let mut child = command
                 .arg(ARG)
@@ -243,7 +237,12 @@ impl Endpoint {
 
     /// A reconnect never signals an existing process or unlinks a live socket.
     pub fn forget_exited(&self, profile: &Path) {
-        if self.status(profile).is_some() {
+        // A restart takes the holder and, elsewhere, all of /tmp with it. On
+        // Windows the socket stays behind, with nobody to answer on it.
+        let abandoned = cfg!(windows)
+            && UnixStream::connect(self.dir(profile).join("pty"))
+                .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused);
+        if self.status(profile).is_some() || abandoned {
             self.forget(profile)
         }
     }
@@ -265,6 +264,18 @@ fn missing(error: &anyhow::Error) -> bool {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
         )
     })
+}
+
+#[cfg(unix)]
+fn create_private(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+// Nothing under the user's own application data is open to anyone else.
+#[cfg(windows)]
+fn create_private(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(sockets())?;
+    fs::create_dir(path)
 }
 
 fn private(path: &Path) -> Result<()> {
@@ -321,6 +332,15 @@ fn send(writer: &mut impl Write, kind: u8, data: &[u8]) -> io::Result<()> {
     writer.write_all(&header)?;
     writer.write_all(data)
 }
+
+/// The last thing a holder says to whoever asked it to stop. Windows throws
+/// away what the other side has not read yet when a process goes without
+/// closing its connection, and that side would then report a failure.
+fn farewell(mut stream: UnixStream, code: &[u8]) {
+    let _ = send(&mut stream, EXIT, code);
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
 fn receive(reader: &mut impl Read, max: usize) -> Result<(u8, Vec<u8>)> {
     let mut header = [0; 5];
     reader.read_exact(&mut header)?;

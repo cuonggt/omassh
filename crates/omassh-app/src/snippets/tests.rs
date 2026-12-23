@@ -143,16 +143,11 @@ fn edit_review_recheck_and_delete_with_the_keyboard(cx: &mut gpui::TestAppContex
     shell.read_with(cx, |s, _| assert!(s.ws.catalog.snippets.is_empty()));
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires OpenSSH and private loopback sockets"]
 fn loopback_reports_per_host_exit_limits_and_cancels_the_queue() {
-    use omassh_loopback::{Login, Server};
-    use std::{fs, os::unix::fs::PermissionsExt};
-    let profile = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")
-        .unwrap();
+    use omassh_loopback::{CLIENT, Login, Server};
+    let profile = omassh_loopback::scratch();
     let dir = profile.path();
     let server = Server::start(dir, Login::Key);
     let port = server.port;
@@ -180,7 +175,7 @@ fn loopback_reports_per_host_exit_limits_and_cancels_the_queue() {
             .args;
         args.splice(0..0, ["-F".into(), dir.join("ssh_config").into_os_string()]);
         Launch {
-            client: "/usr/bin/ssh".into(),
+            client: CLIENT.into(),
             args,
             saved: None,
             login: String::new(),

@@ -1,11 +1,9 @@
-#![cfg(unix)]
 // No external endpoints, user SSH config, SSH agent or keychain.
-use omassh_loopback::{Login, Server, free_port};
+use omassh_loopback::{CLIENT, Login, Server, free_port, scratch};
 use omassh_terminal::holder::{Endpoint, Failure, TunnelState};
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    os::unix::fs::DirBuilderExt,
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -63,9 +61,8 @@ fn banner(port: u16, socks: Option<u16>) {
 #[test]
 #[ignore = "requires OpenSSH and loopback sockets"]
 fn held_forwards_deliver_traffic_persist_failures_and_release_ports() {
-    let tmp = tempfile::tempdir_in("/tmp").unwrap();
-    let dir = tmp.path().join("profile");
-    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let tmp = scratch();
+    let dir = tmp.path().to_owned();
     let server = Server::start(&dir, Login::Key);
     let port = server.port;
     let launch = |flag: &str, bind: u16, user: &str| {
@@ -107,7 +104,7 @@ fn held_forwards_deliver_traffic_persist_failures_and_release_ports() {
             .launch_tunnel(
                 &dir,
                 Path::new(env!("CARGO_BIN_EXE_omassh-app")),
-                Path::new("/usr/bin/ssh"),
+                Path::new(CLIENT),
                 &args,
                 None,
             )

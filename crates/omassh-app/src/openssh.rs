@@ -36,6 +36,14 @@ pub struct Client {
     pub source: Source,
 }
 
+impl Client {
+    /// The one that comes with Windows. It finds its agent, a service, by a
+    /// fixed name. Git's client looks for a socket, as clients do elsewhere.
+    pub fn microsoft(&self) -> bool {
+        self.version.starts_with("OpenSSH_for_Windows_")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
     Missing,
@@ -142,8 +150,8 @@ impl Environment {
         Err(problem)
     }
 
-    async fn agent(&self, helper: Option<&Path>) -> Agent {
-        if !cfg!(windows) && self.socket.is_none() {
+    async fn agent(&self, helper: Option<&Path>, service: bool) -> Agent {
+        if self.socket.is_none() && !service {
             return Agent::NoSocket;
         }
         let Some(helper) = helper else {
@@ -153,7 +161,6 @@ impl Environment {
         if let Some(socket) = &self.socket {
             cmd.env("SSH_AUTH_SOCK", socket);
         } else {
-            // Microsoft OpenSSH can use a named pipe without SSH_AUTH_SOCK.
             cmd.env_remove("SSH_AUTH_SOCK");
         }
         match run(cmd).await {
@@ -181,7 +188,8 @@ impl Environment {
                     .map(|(dir, _)| dir.join(ADD))
                     .find(|p| executable_file(p))
             });
-        let agent = future::or(self.agent(helper.as_deref()), async {
+        let service = client.as_ref().is_ok_and(Client::microsoft);
+        let agent = future::or(self.agent(helper.as_deref(), service), async {
             Timer::after(timeout).await;
             Agent::Timeout
         })
@@ -321,12 +329,15 @@ fn version(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(unix, test))]
+#[cfg(test)]
 pub fn isolated_report() -> Report {
+    let client = Path::new(omassh_loopback::CLIENT);
     future::block_on(
         Environment {
-            path: Some("/usr/bin:/bin:/usr/sbin:/sbin".into()),
-            socket: None,
+            path: client.parent().map(Into::into),
+            // Windows asks a well-known pipe when nothing names one, and that
+            // is the agent of whoever runs this.
+            socket: cfg!(windows).then(|| r"\\.\pipe\omassh-no-agent".into()),
             fallback: vec![],
         }
         .inspect(TIMEOUT),

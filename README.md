@@ -8,8 +8,8 @@ you quit, and run a script across a whole group — all through the `ssh`
 already on your machine.
 
 > **Preview.** There is nothing to download yet, so Omassh is built from
-> source. It has been exercised on Apple Silicon. Linux and Windows still
-> need native verification.
+> source. It has been exercised on Apple Silicon and Windows. Linux still
+> needs native verification.
 
 ## Why Omassh
 
@@ -27,16 +27,17 @@ again and the shell is where you left it, and the tunnel is still up.
 
 ## Run it
 
-On macOS or Linux, from the repository root:
+From the repository root, in Git Bash if you are on Windows:
 
 ```sh
 ./hack/desktop-deps.sh             # once: fetches Zig and Ghostty into .tools/
 cargo run --locked -p omassh-app
 ```
 
-You need stable Rust, a native toolchain with libclang, Git, curl, Python 3
-and OpenSSH. On macOS, `./hack/desktop-macos.sh` builds an app bundle.
-[Run it](docs/desktop.md#run-it) has the details.
+You need stable Rust, a native toolchain with libclang, Git, curl and
+OpenSSH. On macOS, `./hack/desktop-macos.sh` builds an app bundle.
+[Run it](docs/desktop.md#run-it) has the details, and [On
+Windows](docs/desktop.md#on-windows) says what is different there.
 
 A new installation starts empty. Create a host, or import the ones your
 `~/.ssh/config` names.

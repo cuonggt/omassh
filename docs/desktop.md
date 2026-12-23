@@ -7,11 +7,11 @@ OpenSSH client and agent at launch. You decide when to connect.
 
 ## Run it
 
-Use stable Rust, a native development toolchain with libclang, Git, curl,
-Python 3 and OpenSSH. From the repository root on macOS or Linux, fetch
-Zig 0.16.0 and Ghostty at `291fd05` once, then run the app. The fetch script
-checks the compiler archive and keeps both dependencies under `.tools/`. Zig
-downloads build dependencies on the first build.
+Use stable Rust, a native development toolchain with libclang, Git, curl
+and OpenSSH. From the repository root, fetch Zig 0.16.0 and Ghostty at
+`291fd05` once, then run the app. The fetch script checks the compiler
+archive and keeps both dependencies under `.tools/`. Zig downloads build
+dependencies on the first build.
 
 ```sh
 ./hack/desktop-deps.sh
@@ -21,18 +21,26 @@ cargo run --locked -p omassh-app
 On macOS use Xcode with its command line tools. For a local app bundle, install
 librsvg for `rsvg-convert`, then run `./hack/desktop-macos.sh`. The script
 prints the path of the ad hoc signed app and leaves installation to you.
-This build has been exercised on Apple Silicon. Linux and Windows still need
-native verification.
+
+On Windows use Visual Studio or its Build Tools with **Desktop development
+with C++**, and install LLVM for libclang. Run both commands in Git Bash,
+which comes with Git for Windows. A program built this way only starts on the
+machine that built it. For one to take elsewhere, build with `--release`.
+[On Windows](#on-windows) lists what works differently there.
+
+This build has been exercised on Apple Silicon and Windows 11. Linux still
+needs native verification.
 
 ## Local data and recovery
 
 `catalog.sqlite3` lives next to `settings.json` in the desktop config folder.
-On macOS that is `~/Library/Application Support/omassh-desktop`. Back it up
-with the app closed. It contains connection details, tunnel rules, snippet
-bodies, key paths and references to passwords. Scripts are stored in plain
-text. Treat the file as private. A backup does not include key files or
-passwords. If the database cannot be read or belongs to a newer version,
-Omassh leaves it alone. Restore a known good copy or update the app.
+On macOS that is `~/Library/Application Support/omassh-desktop`, and on
+Windows `%APPDATA%\omassh-desktop`. Back it up with the app closed. It
+contains connection details, tunnel rules, snippet bodies, key paths and
+references to passwords. Scripts are stored in plain text. Treat the file as
+private. A backup does not include key files or passwords. If the database
+cannot be read or belongs to a newer version, Omassh leaves it alone. Restore
+a known good copy or update the app.
 
 A failed save keeps the draft open. If another window saved first, reopen
 Omassh to load its changes. To try a scratch profile, set `OMASSH_APP_HOME`.
@@ -149,7 +157,7 @@ its scrollback. It will not appear in the restored workspace.
 On macOS the first launch may ask for permission to control Terminal.
 Allow it in System Settings → Privacy & Security → Automation. Linux tries
 `x-terminal-emulator` and then GNOME Terminal, Konsole, kitty, Alacritty
-and xterm. Windows requests a new console for the SSH executable.
+and xterm. Windows opens the SSH executable in your default terminal.
 
 ### Connection history
 
@@ -508,17 +516,19 @@ your machine depend on your desktop session.
 ### What runs locally
 
 Omassh searches absolute PATH entries in order, skips duplicates and tries
-standard installation directories if needed. On macOS these include
-`/usr/bin` and Homebrew locations. The first client that successfully
-reports an OpenSSH version with `ssh -V` wins. Omassh prefers `ssh-add`
-beside that client, then searches the remaining locations for the helper.
-It runs each executable directly without loading shell startup files.
+standard installation directories if needed. On macOS these include `/usr/bin`
+and Homebrew locations, and on Windows the OpenSSH that comes with it and then
+Git's. The first client that successfully reports an OpenSSH version with
+`ssh -V` wins. Omassh prefers `ssh-add` beside that client, then searches the
+remaining locations for the helper. It runs each executable directly without
+loading shell startup files.
 
-The read-only agent check runs `ssh-add -l`. If the socket is unset, Unix
-builds skip this step. Windows can use the default agent pipe. Each check
-runs in the background with a three-second timeout. The report omits the
-socket address, key fingerprints, comments and raw command output. The app
-neither changes the agent nor saves the report.
+The read-only agent check runs `ssh-add -l`. If the socket is unset, Omassh
+skips this step unless the client is the one that comes with Windows, which
+finds [its agent](#on-windows) without one. Each check runs in the background
+with a three-second timeout. The report omits the socket address, key
+fingerprints, comments and raw command output. The app neither changes the
+agent nor saves the report.
 
 ## Navigate the workspace
 
@@ -676,7 +686,8 @@ Open **Settings** with the gear, **Cmd+,** on macOS or **Ctrl+,** elsewhere.
 the command palette for **Choose theme** or **Keyboard shortcuts**.
 
 The desktop profile lives under `omassh-desktop` in the operating system's
-config directory. On macOS this is below `~/Library/Application Support`.
+config directory. On macOS this is below `~/Library/Application Support` and
+on Windows it is below `%APPDATA%`.
 Set `OMASSH_APP_HOME` to isolate preferences and saved connections.
 
 | File | What it controls |
@@ -770,6 +781,32 @@ shell controls such as Ctrl+C stay with the terminal. Clipboard, quit,
 numbered tab selection and local form or confirmation keys keep their
 separate behavior. Bindings only invoke the listed app commands.
 
+## On Windows
+
+Omassh is built for Windows 11 and works there as described above. A few
+things around it are different.
+
+- **Two clients.** Windows comes with OpenSSH, and Git for Windows brings
+  another. Omassh takes the first on your PATH. The connection review and
+  [diagnostics](#check-openssh) show which one that is.
+- **The agent is a service that starts out disabled.** Run this once in
+  PowerShell as an administrator, then load a key with `ssh-add`. Git's
+  client cannot use that service.
+
+  ```powershell
+  Set-Service ssh-agent -StartupType Automatic -PassThru | Start-Service
+  ```
+
+- **A key that other accounts can read is refused.** The client that comes
+  with Windows then says **UNPROTECTED PRIVATE KEY FILE**. Keep keys in the
+  `.ssh` folder of your user folder. For a key that came from elsewhere, remove
+  the other accounts under Properties → Security → Advanced.
+- **A running session keeps the program file in use.** End your sessions and
+  tunnels before you build again or replace Omassh. Windows refuses to
+  overwrite the file until then.
+- **An uploaded file gets the server's usual permissions.** Files on Windows
+  have none to copy. Replacing a file keeps the permissions it had.
+
 ## Tests
 
 ```sh
@@ -778,7 +815,8 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
-Every push runs these on Linux and macOS, from `.github/workflows/test.yml`.
+Every push runs these on Linux, macOS and Windows, from
+`.github/workflows/test.yml`.
 It ends the test command with `-- --include-ignored`, so the opt-in tests
 below run too.
 
@@ -811,6 +849,10 @@ Preference tests cover live edits, invalid files, shortcut conflicts,
 theme previews and Omarchy symlink swaps. The interactive SSH test also
 rebinds a function key in the middle of a pending shell command.
 
+On Windows the private SSH server borrows its shell and `sftp-server` from Git
+for Windows, which has to be in its default folder. The client is still the one
+that comes with Windows.
+
 ```sh
 cargo test --locked -p omassh-app --test password -- --ignored
 cargo test --locked -p omassh-app --test tunnels -- --ignored
@@ -841,11 +883,12 @@ cargo test --locked -p omassh-app interactive_openssh -- --ignored
 cargo test --locked -p omassh-app keygen_uses -- --ignored
 ```
 
-To capture a native frame on macOS, use a test build. The window exits
-after saving. Omit `OMASSH_SCENE` for the default session, or use
-`split`, `commands`, `settings`, `diagnostics`, `review`, `host`, `group`, `credential`, `password`,
-`suggestions` or `errors`. Use `library` with a scratch profile for the real catalog,
-or `import` with one that has a `.ssh/config`. Add `OMASSH_SMALL=1` for a 740 × 470 window.
+To capture a native frame on macOS or Windows, use a test build. The window
+exits after saving. Omit `OMASSH_SCENE` for the default session, or use
+`split`, `commands`, `settings`, `diagnostics`, `review`, `host`, `group`,
+`credential`, `password`, `suggestions` or `errors`. Use `library` with a
+scratch profile for the real catalog, or `import` with one that has a
+`.ssh/config`. Add `OMASSH_SMALL=1` for a 740 × 470 window.
 
 ```sh
 OMASSH_APP_HOME="$(mktemp -d)" OMASSH_SCENE=split OMASSH_CAPTURE=/tmp/omassh-split.png \

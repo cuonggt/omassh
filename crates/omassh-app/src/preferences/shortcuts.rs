@@ -252,12 +252,36 @@ impl Keymap {
         Self::resolve(overrides)
     }
     fn display(k: &Keystroke) -> String {
-        let hint = k.display(OS).to_string();
-        if k.key.starts_with('f') && k.key[1..].parse::<u8>().is_ok() {
-            hint.replace(&k.key, &k.key.to_ascii_uppercase())
-        } else {
-            hint
+        if MAC {
+            let hint = k.display(OS).to_string();
+            return if k.key.starts_with('f') && k.key[1..].parse::<u8>().is_ok() {
+                hint.replace(&k.key, &k.key.to_ascii_uppercase())
+            } else {
+                hint
+            };
         }
+        // Elsewhere keys have names, not symbols. Write them as they are
+        // printed on the keyboard, and spaced as the dialogs do.
+        let mut key = match k.key.as_str() {
+            "pageup" => "Page Up".to_owned(),
+            "pagedown" => "Page Down".to_owned(),
+            key => key.to_owned(),
+        };
+        if let Some(first) = key.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        let m = k.modifiers;
+        [
+            (m.control, "Ctrl"),
+            (m.alt, "Alt"),
+            (m.shift, "Shift"),
+            (m.platform, if cfg!(windows) { "Win" } else { "Super" }),
+        ]
+        .into_iter()
+        .filter_map(|(held, name)| held.then_some(name))
+        .chain([key.as_str()])
+        .collect::<Vec<_>>()
+        .join(" ")
     }
     fn resolve(overrides: Overrides) -> Result<Self, String> {
         let mut bindings: Vec<Binding> = Vec::new();

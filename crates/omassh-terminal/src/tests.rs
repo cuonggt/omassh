@@ -1,7 +1,9 @@
 use crate::{
     Rgb, Theme,
+    pty::Pty,
     vt::{self, Vt},
 };
+use std::{path::Path, sync::mpsc, thread, time::Duration};
 
 fn theme() -> Theme {
     Theme {
@@ -29,6 +31,68 @@ fn key(vt: &mut Vt, name: &str) -> Vec<u8> {
 fn ctrl(vt: &mut Vt, name: &str) -> Vec<u8> {
     let (k, _, unshifted) = vt::map_key(name).expect("a key libghostty knows");
     vt.encode_key(k, vt::mods(false, true, false, false), 0, None, unshifted)
+}
+
+/// Runs one line in the system's shell until its output ends, answering what
+/// the terminal is asked as a session would. `keys` go in once `cue` shows.
+fn run(line: &str, cue: &'static str, keys: &'static [u8]) -> (String, Option<u32>) {
+    let (shell, flag) = if cfg!(windows) {
+        (r"C:\Windows\System32\cmd.exe", "/c")
+    } else {
+        ("/bin/sh", "-c")
+    };
+    let args = [flag.into(), line.into()];
+    let (pty, mut reader) = Pty::spawn(Path::new(shell), &args, None, 80, 24).unwrap();
+    let (done, ended) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut vt, mut keys) = (vt(), keys);
+        let mut bytes = [0; 4096];
+        while let Ok(n @ 1..) = reader.read(&mut bytes) {
+            vt.write(&bytes[..n]);
+            pty.write(&vt.take_replies());
+            if vt.frame().text().contains(cue) {
+                pty.write(std::mem::take(&mut keys));
+            }
+        }
+        done.send((vt.frame().text(), pty.wait())).unwrap();
+    });
+    ended
+        .recv_timeout(Duration::from_secs(8))
+        .expect("the output never ended")
+}
+
+#[test]
+#[ignore = "requires a local PTY"]
+fn a_program_that_ends_delivers_its_last_words_and_its_exit_code() {
+    for _ in 0..5 {
+        let (screen, code) = run("echo last words&& exit 7", "", b"");
+        assert!(screen.contains("last words"), "{screen}");
+        assert_eq!(code, Some(7));
+    }
+}
+
+#[test]
+#[ignore = "requires a local PTY"]
+fn ctrl_c_stops_a_program_that_reads_nothing() {
+    // The cue is a reply, by when ping rather than the shell gets the key.
+    let (line, cue) = if cfg!(windows) {
+        ("ping -n 30 127.0.0.1&& echo finished", "127.0.0.1:")
+    } else {
+        ("echo started; sleep 30 && echo finished", "started")
+    };
+    let (screen, _) = run(line, cue, b"\x03");
+    assert!(!screen.contains("finished"), "{screen}");
+}
+
+// Without one, the ssh that comes with Windows can hang once it has logged in.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a local PTY"]
+fn a_program_on_windows_11_finds_a_key_waiting_in_its_console() {
+    let look = "powershell -NoProfile -Command foreach ($n in 1..25) \
+        { if ($Host.UI.RawUI.KeyAvailable) { exit 3 }; Start-Sleep -Milliseconds 20 }";
+    let (screen, code) = run(look, "", b"");
+    assert_eq!(code, Some(3), "{screen}");
 }
 
 #[test]

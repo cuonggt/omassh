@@ -135,6 +135,8 @@ impl Monitor {
         } else if line.contains("Could not resolve hostname")
             || line.contains("connect to host")
             || line.contains("Connection timed out")
+            // Microsoft's client gives only this when nothing listens there.
+            || line.contains("Connection refused")
         {
             Network
         } else if line.contains("Bad configuration option") || line.contains("Bad forwarding") {
@@ -278,8 +280,8 @@ pub(super) fn run(
     serde_json::to_writer(&mut result, &state)?;
     result.persist(dir.join("result"))?;
     fs::write(dir.join("exit"), b"null")?;
-    if let Some(mut stream) = stop {
-        let _ = send(&mut stream, EXIT, b"null");
+    if let Some(stream) = stop {
+        farewell(stream, b"null");
     }
     Ok(())
 }
@@ -303,5 +305,18 @@ mod tests {
             true,
         );
         assert!(m.ready);
+    }
+
+    #[test]
+    fn a_host_that_is_not_there_is_a_network_problem_in_every_clients_words() {
+        for line in [
+            "ssh: connect to host 127.0.0.1 port 1: Connection refused",
+            "banner exchange: Connection to UNKNOWN port -1: Connection refused\r",
+            "ssh: Could not resolve hostname nowhere: No such host is known. \r",
+        ] {
+            let mut m = Monitor::default();
+            m.line(line, false);
+            assert_eq!(m.fault, Some(Failure::Network), "{line}");
+        }
     }
 }

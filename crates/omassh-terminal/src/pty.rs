@@ -6,11 +6,13 @@ use std::{
     ffi::OsString,
     io::{Read, Write},
     path::Path,
+    sync::{Arc, Mutex},
 };
 
 pub struct Pty {
     _askpass: Option<crate::askpass::Channel>,
-    master: Box<dyn MasterPty + Send>,
+    // Empty once the program is over, on Windows alone.
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     child: Option<Box<dyn Child + Send + Sync>>,
     pub input: async_channel::Sender<Vec<u8>>,
 }
@@ -63,17 +65,51 @@ impl Pty {
                     }
                 }
             })?;
+        #[cfg(windows)]
+        let reader = Box::new(KeyWaiting {
+            output: reader,
+            input: Some(input.clone()),
+            start: Vec::new(),
+        });
+        #[cfg(windows)]
+        accept_ctrl_c();
         let child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
-        Ok((
-            Self {
-                _askpass: askpass,
-                master: pair.master,
-                child: Some(child),
-                input,
-            },
-            reader,
-        ))
+        let pty = Self {
+            _askpass: askpass,
+            master: Arc::new(Mutex::new(Some(pair.master))),
+            child: Some(child),
+            input,
+        };
+        #[cfg(windows)]
+        pty.close_after()?;
+        Ok((pty, reader))
+    }
+
+    /// Elsewhere the output ends when the program does. A Windows console
+    /// stays open for as long as anyone holds it, so a shell that had exited
+    /// would look like a quiet one. Closing it still delivers what was
+    /// written before.
+    #[cfg(windows)]
+    fn close_after(&self) -> Result<()> {
+        use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+        use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+        let handle = self.child.as_ref().and_then(|child| child.as_raw_handle());
+        let handle = anyhow::Context::context(handle, "Missing process handle")?;
+        // SAFETY: the child keeps this handle open until the copy is made.
+        let process = unsafe { BorrowedHandle::borrow_raw(handle) }.try_clone_to_owned()?;
+        let master = self.master.clone();
+        std::thread::Builder::new()
+            .name("console-exit".into())
+            .spawn(move || {
+                // SAFETY: this thread owns the handle it waits on.
+                unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) };
+                // Closing waits for the output to be read, and whoever reads it
+                // may be waiting to resize. Let go of the lock before closing.
+                let console = master.lock().unwrap().take();
+                drop(console);
+            })?;
+        Ok(())
     }
 
     pub fn terminate(&mut self) -> std::io::Result<()> {
@@ -84,12 +120,14 @@ impl Pty {
     }
 
     pub fn resize(&self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
-        let _ = self.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: cols.saturating_mul(cell_w),
-            pixel_height: rows.saturating_mul(cell_h),
-        });
+        if let Some(master) = &*self.master.lock().unwrap() {
+            let _ = master.resize(PtySize {
+                rows,
+                cols,
+                pixel_width: cols.saturating_mul(cell_w),
+                pixel_height: rows.saturating_mul(cell_h),
+            });
+        }
     }
 
     pub fn write(&self, bytes: &[u8]) -> bool {
@@ -103,6 +141,55 @@ impl Pty {
         self.child.take()?.wait().ok().map(|s| s.exit_code())
     }
 }
+
+/// Ctrl+C is a signal on Windows, and a program started by one that ignores
+/// it ignores it too. That left no way to stop an ssh still trying to connect.
+#[cfg(windows)]
+fn accept_ctrl_c() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: with no handler this only clears the flag that children inherit.
+    unsafe { SetConsoleCtrlHandler(None, 0) };
+}
+
+/// Presses Shift once in a new Windows console, which types nothing.
+///
+/// Windows comes with ssh 9.5. Once that has logged in, it looks at the first
+/// input waiting in its console, and with none there it goes by whatever that
+/// memory held before. On an ARM machine about one login in fifteen with a
+/// saved password took that for a resize and waited to read it, on an empty
+/// screen, until somebody pressed a key. With one waiting there is always
+/// something to look at.
+#[cfg(windows)]
+struct KeyWaiting {
+    output: Box<dyn Read + Send>,
+    input: Option<async_channel::Sender<Vec<u8>>>,
+    start: Vec<u8>,
+}
+
+#[cfg(windows)]
+impl Read for KeyWaiting {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // The console offers to take keys in this form before its program can
+        // write. The same offer further on is from a console at the far end.
+        const OFFER: &[u8] = b"\x1b[?9001h";
+        const EARLY: usize = 64;
+        const SHIFT: &[u8] = b"\x1b[16;42;0;1;16;1_\x1b[16;42;0;0;0;1_";
+        let n = self.output.read(buf)?;
+        if let Some(input) = &self.input {
+            let room = EARLY - self.start.len();
+            self.start.extend(buf[..n].iter().take(room));
+            let offered = self.start.windows(OFFER.len()).any(|w| w == OFFER);
+            if offered {
+                let _ = input.try_send(SHIFT.to_vec());
+            }
+            if offered || self.start.len() == EARLY {
+                self.input = None;
+            }
+        }
+        Ok(n)
+    }
+}
+
 impl Drop for Pty {
     fn drop(&mut self) {
         self.input.close();

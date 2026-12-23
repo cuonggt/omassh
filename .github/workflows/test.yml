@@ -33,11 +33,14 @@ jobs:
       fail-fast: false
       matrix:
         # Pinned too, since -latest moves to a new SDK or new system libraries
-        # on GitHub's schedule. Windows waits for hack/desktop-deps.sh, which
-        # cannot set it up yet.
-        os: [ubuntu-24.04, macos-26]
+        # on GitHub's schedule.
+        os: [ubuntu-24.04, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    defaults:
+      run:
+        # Windows would otherwise read these lines as PowerShell.
+        shell: bash
     steps:
       - uses: actions/checkout@v7
 
@@ -59,6 +62,7 @@ jobs:
             .tools
             target
             ~/.cache/zig
+            ~/AppData/Local/zig
             ~/.cargo/registry
           key: ${{ matrix.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'hack/desktop-deps.sh') }}
           restore-keys: ${{ matrix.os }}-${{ env.RUSTUP_TOOLCHAIN }}-

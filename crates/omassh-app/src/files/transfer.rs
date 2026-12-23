@@ -281,12 +281,11 @@ impl Copy<'_> {
         drop(file);
         self.check_target(node, dst).await?;
         if dst.is_some() {
-            path.persist(&node.dst)
+            crate::preferences::replace(path, node.dst.as_ref())
         } else {
-            path.persist_noclobber(&node.dst)
+            path.persist_noclobber(&node.dst).map_err(|e| e.error)
         }
-        .map_err(|e| local_error(e.error))?;
-        Ok(())
+        .map_err(local_error)
     }
 
     async fn upload(&mut self, node: &Node, src: Info, dst: Option<Info>) -> Result<()> {
@@ -296,12 +295,16 @@ impl Copy<'_> {
             &format!(".omassh-{}.part", Uuid::new_v4()),
         )?;
         let s = self.session;
+        // Private while it is only half there. A new file from Windows has no
+        // mode to end up with, so there the server decides from the start.
+        // Otherwise it would stay readable by the signed-in user alone.
+        let mode = dst.unwrap_or(src).mode;
         let mut file = s
             .open_with_flags_and_attributes(
                 tmp.clone(),
                 OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
                 FileAttributes {
-                    permissions: Some(0o600),
+                    permissions: mode.map(|_| 0o600),
                     ..Default::default()
                 },
             )
@@ -312,7 +315,7 @@ impl Copy<'_> {
             let closed = file.close().await;
             copied?;
             closed.map_err(|_| "Could not finish the remote file.")?;
-            if let Some(mode) = dst.unwrap_or(src).mode {
+            if let Some(mode) = mode {
                 s.set_metadata(
                     tmp.clone(),
                     FileAttributes {

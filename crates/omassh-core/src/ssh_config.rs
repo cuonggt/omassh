@@ -149,7 +149,10 @@ impl Reader<'_> {
         let within = |folder: &Path, rest: &str| {
             format!("{}/{rest}", Pattern::escape(&folder.to_string_lossy()))
         };
-        let pattern = match (name.strip_prefix("~/"), self.home) {
+        let below_home = name
+            .strip_prefix("~/")
+            .or_else(|| name.strip_prefix(r"~\").filter(|_| cfg!(windows)));
+        let pattern = match (below_home, self.home) {
             (Some(rest), Some(home)) => within(home, rest),
             _ if Path::new(name).is_absolute() => name.into(),
             _ => within(self.folder, name),

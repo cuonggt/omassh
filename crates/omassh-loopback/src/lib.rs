@@ -1,7 +1,9 @@
 //! An SSH server for the tests that log in for real. It runs inside the test,
 //! listens on loopback and trusts a login made up for that one run. The client
 //! on the other end is the system's own `ssh`.
-#![cfg(unix)]
+//!
+//! Windows has no POSIX shell and no SFTP server to serve. There both come
+//! from Git for Windows, and what they serve is still a POSIX host.
 use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 use russh::{
     Channel, ChannelId, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Error, MethodKind,
@@ -11,14 +13,15 @@ use russh::{
 };
 use std::{
     collections::HashMap,
+    ffi::OsString,
     fs,
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::Duration,
 };
+use tempfile::TempDir;
 use tokio::{
     io::{AsyncRead, copy, copy_bidirectional},
     net::{TcpListener, TcpStream},
@@ -34,12 +37,49 @@ type Result<T = ()> = std::result::Result<T, Error>;
 const USERS: [&str; 4] = ["tester", "worker", "slow", "failed"];
 
 /// OpenSSH installs this outside `PATH`, and each system picks its own place.
-const SFTP: [&str; 4] = [
-    "/usr/libexec/sftp-server",
-    "/usr/lib/openssh/sftp-server",
-    "/usr/lib/ssh/sftp-server",
-    "/usr/libexec/openssh/sftp-server",
-];
+const SFTP: &[&str] = if cfg!(windows) {
+    &[r"C:\Program Files\Git\usr\lib\ssh\sftp-server.exe"]
+} else {
+    &[
+        "/usr/libexec/sftp-server",
+        "/usr/lib/openssh/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+    ]
+};
+const SHELL: &str = if cfg!(windows) {
+    // Its sh is bash, which edits lines in ways a plain sh does not.
+    r"C:\Program Files\Git\usr\bin\dash.exe"
+} else {
+    "/bin/sh"
+};
+const PATH: &str = if cfg!(windows) {
+    r"C:\Program Files\Git\usr\bin"
+} else {
+    "/usr/bin:/bin:/usr/sbin:/sbin"
+};
+
+/// The `ssh` that comes with the system, never one a runner put on its `PATH`.
+pub const CLIENT: &str = if cfg!(windows) {
+    r"C:\Windows\System32\OpenSSH\ssh.exe"
+} else {
+    "/usr/bin/ssh"
+};
+
+/// An empty folder only this user can enter. macOS keeps temporary files too
+/// deep for the path of a Unix socket, so it is not asked where they go.
+pub fn scratch() -> TempDir {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+    #[cfg(windows)]
+    tempfile::tempdir().unwrap()
+}
 
 /// How the test signs in. The other way is never offered.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,7 +123,11 @@ impl Server {
     /// Leaves a `test-key`, `known_hosts` and `ssh_config` in `dir`. Pass the
     /// config to `ssh -F` to keep the runner's own settings and agent out.
     pub fn start(dir: &Path, login: Login) -> Self {
+        // Windows spells the full path in a way ssh cannot open.
+        #[cfg(unix)]
         let dir = dir.canonicalize().unwrap();
+        #[cfg(windows)]
+        let dir = dir.to_owned();
         let files = dir.join("files");
         fs::create_dir(&files).unwrap();
         let key = || PrivateKey::random(&mut safe_rng(), Algorithm::Ed25519).unwrap();
@@ -99,10 +143,12 @@ impl Server {
             .unwrap();
         let port = listener.local_addr().unwrap().port();
         let write = |name: &str, text: &str| {
-            fs::OpenOptions::new()
+            let mut options = fs::OpenOptions::new();
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
                 .open(dir.join(name))
                 .and_then(|mut file| file.write_all(text.as_bytes()))
                 .unwrap();
@@ -154,7 +200,8 @@ impl Drop for Server {
 // Only the fixture hosts name the key. A jump runs a second ssh that is not
 // told about it. Everywhere else the caller has to pass it, as the app does.
 fn client_config(dir: &Path, port: u16) -> String {
-    let dir = dir.display();
+    // A backslash escapes what follows it in this file.
+    let dir = dir.display().to_string().replace('\\', "/");
     format!(
         r#"Host *
   UserKnownHostsFile "{dir}/known_hosts"
@@ -401,21 +448,34 @@ impl Drop for Running {
     }
 }
 
+/// What a login starts from. Nothing starts on Windows without the last one.
+fn environment(home: &Path) -> impl Iterator<Item = (&'static str, OsString)> {
+    [
+        Some(("PATH", PATH.into())),
+        Some(("HOME", home.into())),
+        std::env::var_os("SystemRoot").map(|root| ("SystemRoot", root)),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 async fn shell(mut channel: Channel<Msg>, terminal: Terminal, host: Arc<Host>) {
     let pty = native_pty_system().openpty(terminal.size).unwrap();
-    let mut command = CommandBuilder::new("/bin/sh");
+    let mut command = CommandBuilder::new(SHELL);
     command.arg("-i");
     command.cwd(&host.home);
     command.env_clear();
+    for (name, value) in environment(&host.home) {
+        command.env(name, value);
+    }
     command.env("TERM", terminal.term);
-    command.env("HOME", &host.home);
-    command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     command.env("PS1", "omassh $ ");
     command.env("LANG", "en_US.UTF-8");
     let mut shell = Running(pty.slave.spawn_command(command).unwrap());
     drop(pty.slave);
-    let mut input = pty.master.take_writer().unwrap();
-    let mut output = pty.master.try_clone_reader().unwrap();
+    let mut master = Some(pty.master);
+    let mut input = master.as_ref().unwrap().take_writer().unwrap();
+    let mut output = master.as_ref().unwrap().try_clone_reader().unwrap();
     // Reading a terminal blocks, so it gets a thread. The end of its output
     // is an error on Linux and an empty read on macOS.
     let (tx, mut rx) = mpsc::channel(16);
@@ -427,10 +487,29 @@ async fn shell(mut channel: Channel<Msg>, terminal: Terminal, host: Arc<Host>) {
             }
         }
     });
+    // A Windows console first asks where the cursor is, and waits for the
+    // answer. No POSIX host puts that question to its clients, so answer here.
+    let mut asked = !cfg!(windows);
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
         tokio::select! {
+            // A Windows console outlives its programs. Closing it is what ends
+            // the output there, and waits until all of it has been read.
+            _ = tick.tick(), if cfg!(windows) && master.is_some() => {
+                if matches!(shell.0.try_wait(), Ok(Some(_))) {
+                    let master = master.take();
+                    tokio::task::spawn_blocking(move || drop(master));
+                }
+            }
             bytes = rx.recv() => {
-                let Some(bytes) = bytes else { break };
+                let Some(mut bytes) = bytes else { break };
+                if !asked && let Some(at) = bytes.windows(4).position(|b| b == b"\x1b[6n") {
+                    asked = true;
+                    bytes.drain(at..at + 4);
+                    if input.write_all(b"\x1b[1;1R").is_err() {
+                        return;
+                    }
+                }
                 if channel.data_bytes(bytes).await.is_err() {
                     return;
                 }
@@ -442,7 +521,9 @@ async fn shell(mut channel: Channel<Msg>, terminal: Terminal, host: Arc<Host>) {
                     }
                 }
                 Some(ChannelMsg::WindowChange { col_width, row_height, .. }) => {
-                    let _ = pty.master.resize(size(col_width, row_height));
+                    if let Some(master) = &master {
+                        let _ = master.resize(size(col_width, row_height));
+                    }
                 }
                 Some(_) => (),
                 None => return,
@@ -468,12 +549,11 @@ async fn script(channel: Channel<Msg>, user: String, host: Arc<Host>) {
     if body.len() > (1 << 20) + 1 || !body.ends_with(b"\n") {
         return finish(&to, 3).await;
     }
-    let mut command = Command::new("/bin/sh");
+    let mut command = Command::new(SHELL);
     command
         .arg("-s")
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &host.home)
+        .envs(environment(&host.home))
         .env("USER", user);
     tokio::select! {
         code = run(command, &body[..], &to) => finish(&to, code).await,

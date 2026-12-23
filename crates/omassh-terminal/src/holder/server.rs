@@ -1,7 +1,6 @@
 use super::*;
 use crate::{pty::Pty, vt::Vt};
 use std::{
-    net::Shutdown,
     sync::{
         Arc, Mutex,
         mpsc::{self, SyncSender},
@@ -132,8 +131,8 @@ pub(super) fn run(
         state.publish(EXIT, code.clone());
         (state.stop.take(), state.client.take())
     };
-    if let Some(mut stop) = stop {
-        let _ = send(&mut stop, EXIT, &code);
+    if let Some(stop) = stop {
+        farewell(stop, &code);
     }
     if let Some(client) = client {
         drop(client.out);
@@ -237,7 +236,7 @@ fn serve(mut stream: UnixStream, endpoint: &Endpoint, shared: &Shared) -> Result
     result
 }
 
-#[cfg(all(unix, test))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -264,6 +263,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_reconnect_never_removes_a_live_socket_and_clears_a_dead_one_on_windows() {
+        let (endpoint, profile) = (Endpoint::create(), Path::new("a profile"));
+        let dir = endpoint.dir(profile);
+        create_private(&dir).unwrap();
+        let live = UnixListener::bind(dir.join("pty")).unwrap();
+        endpoint.forget_exited(profile);
+        assert!(dir.exists());
+        drop(live);
+        endpoint.forget_exited(profile);
+        assert_eq!(dir.exists(), !cfg!(windows));
+        endpoint.forget(profile);
+        assert!(!dir.exists());
     }
 
     #[test]

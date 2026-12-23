@@ -222,7 +222,8 @@ impl WorkspaceFile {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.profile)?;
         tmp.write_all(&bytes)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(self.profile.join("workspace.json"))?;
+        let path = self.profile.join("workspace.json");
+        crate::preferences::replace(tmp.into_temp_path(), &path)?;
         self.last = bytes;
         Ok(())
     }
@@ -672,6 +673,36 @@ mod tests {
             assert!(s.resume.as_ref().unwrap().handles[&id] != previous);
             assert_eq!(s.ws.space().tabs[0].layout.ids(), [left, id]);
             assert_eq!(serde_json::to_string(&s.ws.space().tabs).unwrap(), pane);
+        });
+    }
+
+    #[gpui::test]
+    fn shortcuts_still_work_in_a_pane_whose_session_is_gone(cx: &mut gpui::TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let id = shell.update(cx, |s, cx| {
+            let mut file = WorkspaceFile::open(tmp.path(), &mut s.ws).unwrap();
+            let id = add(&mut s.ws, &mut file, 0, None);
+            s.resume = Some(file);
+            s.attach_session(id, false, cx);
+            cx.notify();
+            id
+        });
+        let begun = std::time::Instant::now();
+        while shell.read_with(cx, |s, cx| s.session_state(id, cx)) != Some(State::Lost) {
+            assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        cx.run_until_parked();
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-shift-p"
+        } else {
+            "ctrl-shift-p"
+        });
+        shell.read_with(cx, |s, _| {
+            assert_eq!(s.overlay, Some(crate::Overlay::Commands))
         });
     }
 

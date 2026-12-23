@@ -113,7 +113,12 @@ impl Shell {
     // Run in capture so a bound function key never reaches the PTY. Leave
     // unbound keys and input-method composition to the focused view.
     pub fn workspace_shortcut(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        if self.overlay.is_some() || self.keygen.is_some() || self.saving || self.marked.is_some() {
+        if self.overlay.is_some()
+            || self.keygen.is_some()
+            || self.saving
+            || self.marked.is_some()
+            || e.prefer_character_input
+        {
             return false;
         }
         let k = &e.keystroke;
@@ -160,6 +165,11 @@ impl Shell {
         if self.saving {
             cx.stop_propagation();
             window.prevent_default();
+            return;
+        }
+        // Windows reports AltGr as Ctrl+Alt. Where it types a character, that
+        // is all it means: a Polish `ś` must not save the form as Ctrl+S.
+        if e.prefer_character_input {
             return;
         }
         if let Some(generator) = &self.keygen {

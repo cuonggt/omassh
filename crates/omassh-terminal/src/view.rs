@@ -403,11 +403,15 @@ impl TerminalView {
     fn key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
-        // Cmd is the app's; a composing input method owns the keyboard.
+        // Cmd is the app's; a composing input method owns the keyboard. So
+        // does AltGr on Windows, which looks like Ctrl+Alt but types an `@`.
         if m.platform
             || self.marked.is_some()
+            || ev.prefer_character_input
             || (m.control && k.key == "tab")
             || (m.alt && matches!(k.key.as_str(), "left" | "right"))
+            // Windows closes a window with one and opens its menu with the other.
+            || (cfg!(windows) && m.alt && !m.control && matches!(k.key.as_str(), "f4" | "space"))
             || (!cfg!(target_os = "macos")
                 && m.control
                 && (m.shift || k.key == "," || k.key.parse::<u8>().is_ok()))

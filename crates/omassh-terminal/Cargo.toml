@@ -22,7 +22,9 @@ zeroize = "1"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+dirs = "5"
 uds_windows = "1"
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading"] }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
