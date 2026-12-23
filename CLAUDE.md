@@ -63,6 +63,12 @@ from the argv its `build` makes, so connection behaviour cannot drift between
 paths. A new way to connect goes through it. Nothing connects until the user
 acts on a review.
 
+**An imported host is only a name.** Its address is the name `~/.ssh/config`
+gives it, so ssh itself applies the block written under that name. Copying the
+`HostName` in instead would lose everything else there, from a `ProxyCommand`
+to the key. `ssh_config.rs` works out where a name leads for the list to show.
+It must never decide a connection.
+
 **Each session and tunnel is its own process.** `omassh-terminal`'s `holder`
 starts a headless copy of the app that owns one PTY, or one forwarding ssh,
 and outlives the window. `main` hands over to it before GPUI starts. Its

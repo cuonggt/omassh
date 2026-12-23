@@ -38,10 +38,14 @@ You need stable Rust, a native toolchain with libclang, Git, curl, Python 3
 and OpenSSH. On macOS, `./hack/desktop-macos.sh` builds an app bundle.
 [Run it](docs/desktop.md#run-it) has the details.
 
-A new installation starts empty, so create a host to begin.
+A new installation starts empty. Create a host, or import the ones your
+`~/.ssh/config` names.
 
 ## What it does
 
+- **[Import your SSH config](docs/desktop.md#import-from-your-ssh-config).**
+  Pick from the hosts it names. OpenSSH goes on reading their logins, keys and
+  routes from that file.
 - **[Connect](docs/desktop.md#connect-with-openssh)** after reviewing the
   destination, key and jump route, in a pane or an external terminal.
   [Check the port](docs/desktop.md#check-a-port) first if you like, and find
@@ -76,7 +80,9 @@ Ctrl+Shift+K and Ctrl+Shift+P on Linux and Windows.
 Omassh was a terminal program through
 [v0.23.0](https://github.com/cuonggt/omassh/releases/tag/v0.23.0), the last
 release of that client. The desktop app keeps its own list of hosts and does
-not read that client's database.
+not read that client's database. To bring hosts over, run
+`omassh export-ssh-config` there and import your SSH config here. Groups stay
+behind, and so does any host whose name has a space in it.
 
 ## Development
 

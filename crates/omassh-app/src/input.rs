@@ -77,6 +77,9 @@ impl Shell {
         if matches!(self.overlay, Some(Overlay::Spaces(_))) {
             return self.space_edited(cx);
         }
+        if self.overlay == Some(Overlay::Import) {
+            return self.import_edited(cx);
+        }
         if self.overlay == Some(Overlay::Activity) {
             self.activity.reset_selection();
             self.picker.scroll_to_item(0);
@@ -173,6 +176,13 @@ impl Shell {
         }
         if let Some(Spaces(page)) = self.overlay {
             if self.space_key(page, e, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.overlay == Some(Overlay::Import) {
+            if self.import_key(e, window, cx) {
                 window.prevent_default();
                 cx.stop_propagation();
             }

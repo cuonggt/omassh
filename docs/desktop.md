@@ -1,8 +1,9 @@
 # Omassh Desktop
 
 The native GPUI workspace opens your saved connections. A new installation
-starts empty, so create a host to begin. Omassh checks the local OpenSSH
-client and agent at launch. You decide when to connect.
+starts empty, so create a host or [import your SSH
+config](#import-from-your-ssh-config) to begin. Omassh checks the local
+OpenSSH client and agent at launch. You decide when to connect.
 
 ## Run it
 
@@ -37,12 +38,52 @@ A failed save keeps the draft open. If another window saved first, reopen
 Omassh to load its changes. To try a scratch profile, set `OMASSH_APP_HOME`.
 It does not create a separate OS keychain.
 
+## Import from your SSH config
+
+Choose **Import from SSH config** on the start page or in the command
+palette. Omassh lists the names on every `Host` line in `~/.ssh/config`, with
+the login, address and jump route written for each. It follows `Include` too.
+Reading the file connects nowhere and runs none of its commands.
+
+1. New hosts start ticked. Type to filter. Space toggles a host and
+   Cmd/Ctrl+A toggles every match. Press Enter to continue.
+2. Pick a group, type a name to create one, or keep **No group**. Press
+   Enter to save.
+
+**Omassh saves only the name**, as both the host's name and its address.
+OpenSSH looks up the rest in your config each time you connect. Edit the file
+and the change applies without importing again. The host editor shows no
+username, port or key for such a host, and search cannot find it by the
+address behind the name. As for any host, Omassh leaves out [agent forwarding,
+connection sharing and configured port forwards](#connect-with-openssh).
+
+A group can set a username, a private key or a jump host. Those win over your
+config for every host in it. The group list shows them before you save.
+
+| Beside a name | What it means |
+|---|---|
+| Already added | A saved host uses this name as its address. |
+| Name in use | Another host has this name, ignoring case. Rename the saved one first to import this. |
+| Unsupported name | Omassh connects to names made of letters, digits, dots, hyphens and underscores. |
+| Git service | Nobody opens a shell there, so it starts unticked. |
+| Same address as … | You probably have this machine under another name. It starts unticked. |
+
+Patterns such as `*.example.com` hold settings rather than name a machine, so
+they are not listed. Neither is a name from a file included below a `Host`
+line, which OpenSSH reads for that one host. The list ignores a `Match` that
+depends on the moment you connect, such as `exec` or `user`. OpenSSH still
+applies it.
+
+A scratch profile imports from `$OMASSH_APP_HOME/.ssh/config`. OpenSSH itself
+always reads the one in your home folder.
+
 ## Connect with OpenSSH
 
 1. Use **New host** to enter a name, address and optional port for a server
    you control. Set a username and private key path or choose a credential.
-   For an OpenSSH config alias, enter the alias as the address. Leave fields
-   blank to use OpenSSH defaults. Save the host.
+   For a name in your SSH config, enter that name as the address or
+   [import it](#import-from-your-ssh-config). Leave fields blank to use
+   OpenSSH defaults. Save the host.
 2. Click **SSH** in the title bar or press **Cmd+Shift+O** on macOS.
    Search for the host and press Enter to review it. Shift+Enter requests
    a right split and Option+Enter requests a lower split. Selecting a
@@ -763,6 +804,9 @@ tests cover selection as runs finish, pending overwrites, stale clicks and
 zoomed pane focus.
 Spaces tests exercise keyboard navigation, moving split tabs, failed saves,
 returning to empty spaces, older layouts and invalid session placements.
+The SSH config tests ask the real client about every name and compare its
+answers. The opt-in one imports a host whose username, port and key are only
+in the config, then logs in to it.
 Preference tests cover live edits, invalid files, shortcut conflicts,
 theme previews and Omarchy symlink swaps. The interactive SSH test also
 rebinds a function key in the middle of a pending shell command.
@@ -772,6 +816,7 @@ cargo test --locked -p omassh-app --test password -- --ignored
 cargo test --locked -p omassh-app --test tunnels -- --ignored
 cargo test --locked -p omassh-app loopback_sftp -- --ignored
 cargo test --locked -p omassh-app loopback_reports_per_host -- --ignored
+cargo test --locked -p omassh-app an_imported_host -- --ignored
 ```
 
 The regular suite uses temporary executables for discovery. On macOS or
@@ -799,7 +844,8 @@ cargo test --locked -p omassh-app keygen_uses -- --ignored
 To capture a native frame on macOS, use a test build. The window exits
 after saving. Omit `OMASSH_SCENE` for the default session, or use
 `split`, `commands`, `settings`, `diagnostics`, `review`, `host`, `group`, `credential`, `password`,
-`suggestions` or `errors`. Use `library` with a scratch profile for the real catalog. Add `OMASSH_SMALL=1` for a 740 × 470 window.
+`suggestions` or `errors`. Use `library` with a scratch profile for the real catalog,
+or `import` with one that has a `.ssh/config`. Add `OMASSH_SMALL=1` for a 740 × 470 window.
 
 ```sh
 OMASSH_APP_HOME="$(mktemp -d)" OMASSH_SCENE=split OMASSH_CAPTURE=/tmp/omassh-split.png \
@@ -843,6 +889,9 @@ Files and Snippets share the OpenSSH process setup and direct password
 check in `background.rs`. The Activity panel in `omassh-app/src/activity`
 reads these managers and the existing tunnel and session state. It keeps
 only the current selection and return destination for navigation.
+
+`omassh-core/src/ssh_config.rs` lists the machines an SSH config names, and
+`omassh-app/src/import` picks from them and saves the choice.
 
 The Spaces picker in `omassh-app/src/spaces` previews layouts without
 mounting extra terminal views. `workspace/spaces.rs` owns tab placement.

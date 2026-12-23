@@ -9,6 +9,7 @@ mod external;
 mod files;
 mod form;
 mod history;
+mod import;
 mod input;
 mod keys;
 mod library;
@@ -63,6 +64,7 @@ enum Overlay {
     Review(Id, Option<Axis>),
     Disconnect(Id),
     Settings,
+    Import,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cmd {
@@ -85,6 +87,7 @@ enum Cmd {
     SavedLogin,
     CopyPublicKey,
     Snip(snippets::Action),
+    Import(import::Action),
     Dismiss,
     ToggleGroup(Id),
     Edit(Kind, Option<Id>),
@@ -134,6 +137,7 @@ struct Shell {
     tunnels: tunnels::Runtime,
     files: Option<files::Browser>,
     snippets: snippets::Panel,
+    import: import::Panel,
     activity: activity::Panel,
     checking: Option<Task<()>>,
     reachability: Option<probe::Status>,
@@ -196,6 +200,7 @@ impl Shell {
             tunnels: Default::default(),
             files: None,
             snippets: Default::default(),
+            import: Default::default(),
             activity: Default::default(),
             checking: None,
             reachability: None,
@@ -323,6 +328,9 @@ impl Shell {
         if let File(action) = cmd {
             return self.file_action(action, cx);
         }
+        if let Import(action) = cmd {
+            return self.import_action(action, cx);
+        }
         if let SelectTunnel(id) = cmd {
             if self.overlay == Some(Overlay::Tunnels)
                 && let Some(index) = self.tunnel_ids().iter().position(|key| *key == id)
@@ -402,9 +410,9 @@ impl Shell {
         self.marked = None;
         let before = self.prefs.clone();
         match cmd {
-            Pref(_) | Space(_) | ActivityAction(_) | Snip(_) | File(_) | SelectTunnel(_)
-            | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey | External
-            | Probe | SavedLogin | Step(_) | SaveName(_) => {
+            Pref(_) | Space(_) | ActivityAction(_) | Snip(_) | Import(_) | File(_)
+            | SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey
+            | External | Probe | SavedLogin | Step(_) | SaveName(_) => {
                 unreachable!()
             }
             EraseHistory => self.erase_history(previous),
@@ -427,6 +435,9 @@ impl Shell {
                 }
                 if o == Overlay::Snippets {
                     self.snippets.open();
+                }
+                if o == Overlay::Import {
+                    self.read_ssh_config(cx);
                 }
                 if o == Overlay::Tunnels {
                     self.watch_tunnels(cx);
@@ -609,6 +620,12 @@ impl Shell {
         let data = &self.ws.catalog;
         if data.hosts.is_empty() && matches!(self.overlay, Some(Hosts | New | SshHosts)) {
             add("New host", "", I::Plus, Edit(Kind::Host, None));
+            add(
+                "Import from SSH config",
+                "",
+                I::Download,
+                Show(Overlay::Import),
+            );
         } else if self.overlay == Some(Credentials) {
             for (&id, cred) in &data.credentials {
                 add(
@@ -702,6 +719,12 @@ impl Shell {
                 self.hint(Shortcut::NewHost),
                 I::Server,
                 Edit(Kind::Host, None),
+            );
+            add(
+                "Import from SSH config",
+                self.hint(Shortcut::Import),
+                I::Download,
+                Show(Overlay::Import),
             );
             add(
                 "New group",
@@ -1016,6 +1039,7 @@ fn main() {
                 .update(cx, |s, _, cx| {
                     s.path = None;
                     match std::env::var("OMASSH_SCENE").as_deref() {
+                        Ok("import") => s.dispatch(Cmd::Show(Overlay::Import), cx),
                         Ok("review") => s.dispatch(Cmd::Show(Overlay::Review(0, None)), cx),
                         Ok("diagnostics") => s.dispatch(Cmd::Show(Overlay::Diagnostics), cx),
                         Ok("host") => s.dispatch(Cmd::Edit(Kind::Host, Some(0)), cx),
@@ -1057,12 +1081,15 @@ fn main() {
                 .unwrap();
             cx.spawn(async move |cx| {
                 // An unfocused launch can have a stale first frame. Wait for
-                // the OpenSSH check, then draw the final report explicitly.
+                // what is read at launch, then draw the final report explicitly.
                 for _ in 0..140 {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(50))
                         .await;
-                    if _handle.read_with(cx, |s, _| s.ssh.is_some()).unwrap() {
+                    if _handle
+                        .read_with(cx, |s, _| s.ssh.is_some() && s.import.reading.is_none())
+                        .unwrap()
+                    {
                         break;
                     }
                 }

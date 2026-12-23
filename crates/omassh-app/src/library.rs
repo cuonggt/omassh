@@ -19,7 +19,7 @@ impl Database {
                 && std::env::var_os("OMASSH_CAPTURE").is_some()
                 && !matches!(
                     std::env::var("OMASSH_SCENE").as_deref(),
-                    Ok("library" | "empty")
+                    Ok("library" | "empty" | "import")
                 ))
         {
             return (Self::Demo, Workspace::example());
@@ -97,6 +97,11 @@ impl Shell {
     fn save_failed(&mut self, reason: &'static str, cx: &mut Context<Self>) {
         if self.overlay == Some(Overlay::Snippets) {
             self.snippets.error = Some(reason);
+            cx.notify();
+            return;
+        }
+        if self.overlay == Some(Overlay::Import) {
+            self.import.error = Some(reason);
             cx.notify();
             return;
         }
@@ -184,7 +189,7 @@ impl Shell {
                     .text_color(rgb(c.muted))
                     .text_size(px(12.))
                     .child(if empty {
-                        "Start with a new host, or save a credential first.".to_string()
+                        "Add one by hand, or import your SSH config.".to_string()
                     } else {
                         format!(
                             "Hosts  {}    ·    Groups  {}    ·    Credentials  {}",
@@ -227,6 +232,12 @@ impl Shell {
             self.hint(Shortcut::NewHost),
         ));
         if empty {
+            actions.push((
+                "Import from SSH config",
+                Icon::Download,
+                Cmd::Show(Overlay::Import),
+                self.hint(Shortcut::Import),
+            ));
             actions.push((
                 "Credentials",
                 Icon::Key,

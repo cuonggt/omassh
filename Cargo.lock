@@ -4362,6 +4362,7 @@ dependencies = [
 name = "omassh-core"
 version = "0.1.0"
 dependencies = [
+ "glob",
  "keyring",
  "rusqlite",
  "serde",

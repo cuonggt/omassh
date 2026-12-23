@@ -10,7 +10,7 @@ const EXISTS: &str = "That key or its .pub file already exists. Choose a new nam
 const FILE: &str = "Could not create the key pair. Choose a writable local folder.";
 const NAME: &str = "Choose a plain file name without control characters or a .pub suffix.";
 
-fn directory() -> Option<PathBuf> {
+pub(super) fn directory() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }

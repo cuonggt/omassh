@@ -49,6 +49,7 @@ commands! {
     Sessions, "session.switch", "Switch session", "cmd-shift-s", "ctrl-shift-s";
     Ssh, "host.connect", "Connect with OpenSSH", "cmd-shift-o", "ctrl-shift-o";
     NewHost, "host.new", "New host", "cmd-n", "ctrl-shift-n";
+    Import, "host.import", "Import from SSH config", "", "";
     NewGroup, "group.new", "New group", "cmd-shift-n", "ctrl-shift-g";
     EditHost, "host.edit", "Edit host", "cmd-e", "ctrl-shift-h";
     Credentials, "credential.list", "Credentials", "cmd-shift-l", "ctrl-shift-l";
@@ -89,6 +90,7 @@ impl Shortcut {
             Self::Sessions => Cmd::Show(Overlay::Sessions),
             Self::Ssh => Cmd::Show(Overlay::SshHosts),
             Self::NewHost => Cmd::Edit(Kind::Host, None),
+            Self::Import => Cmd::Show(Overlay::Import),
             Self::NewGroup => Cmd::Edit(Kind::Group, None),
             Self::EditHost => s.edit_selected(cx)?,
             Self::Credentials => Cmd::Show(Overlay::Credentials),

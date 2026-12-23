@@ -386,7 +386,8 @@ impl Shell {
                 .min_w_0()
                 .flex_1()
                 .child(div().truncate().child(h.name.clone()))
-                .when(self.prefs.show_addresses, |d| {
+                // A host from the SSH config has one name for both.
+                .when(self.prefs.show_addresses && h.addr != h.name, |d| {
                     d.child(
                         div()
                             .text_size(px(11.))
@@ -654,10 +655,11 @@ impl Shell {
                         .text_color(rgb(c.dim))
                         .text_size(px(12.))
                         .truncate()
-                        .child(if h.jump.is_empty() {
-                            h.addr.clone()
-                        } else {
-                            format!("{}   via {}", h.addr, h.jump)
+                        .child(match (h.addr != h.name, h.jump.is_empty()) {
+                            (true, true) => h.addr.clone(),
+                            (true, false) => format!("{}   via {}", h.addr, h.jump),
+                            (false, true) => String::new(),
+                            (false, false) => format!("via {}", h.jump),
                         }),
                 )
             })
@@ -1043,6 +1045,12 @@ impl Shell {
                 .pt_0()
                 .items_center()
                 .child(frame.child(self.snippet_panel(cx)));
+        }
+        if overlay == Overlay::Import {
+            return base
+                .pt_0()
+                .items_center()
+                .child(frame.child(self.import_panel(cx)));
         }
         if let Overlay::FileReview(id) = overlay {
             return base

@@ -53,7 +53,7 @@ pub struct Tunnel {
     pub dest_port: u16,
 }
 
-fn pair(host: &str, port: u16) -> String {
+pub(crate) fn pair(host: &str, port: u16) -> String {
     if host.contains(':') {
         format!("[{host}]:{port}")
     } else {
