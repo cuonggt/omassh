@@ -74,8 +74,14 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
    `xcrun notarytool store-credentials omassh` sets up the second name, once.
    macOS refuses to open a download that Apple has not notarized.
-4. Read the draft and publish it. The first time, also replace the preview
-   note in `README.md`, which says there is nothing to download.
+4. Put the notes into the draft, read it, and publish it:
+
+   ```bash
+   gh release edit <version> --draft --notes-file notes.md
+   gh release edit <version> --draft=false
+   ```
+
+   Write each paragraph on one line. GitHub keeps every line break in there.
 
 ## Architecture
 

@@ -7,10 +7,6 @@ in tabs and split panes, browse files beside a shell, keep tunnels up after
 you quit, and run a script across a whole group — all through the `ssh`
 already on your machine.
 
-> **Preview.** There is nothing to download yet, so Omassh is built from
-> source. It has been exercised on Macs with Apple silicon and Intel, on
-> Windows 11 and on several Linux desktops.
-
 ## Why Omassh
 
 **It runs the real OpenSSH.** Every connection is your own `ssh`, so
@@ -25,21 +21,23 @@ operating system's keychain.
 process of its own, so quitting detaches rather than disconnects. Open Omassh
 again and the shell is where you left it, and the tunnel is still up.
 
-## Run it
+## Install
 
-From the repository root, in Git Bash if you are on Windows:
+Download the file for your system from the
+[latest release](https://github.com/cuonggt/omassh/releases/latest).
 
-```sh
-./hack/desktop-deps.sh             # once: fetches Zig and Ghostty into .tools/
-cargo run --locked -p omassh-app
-```
+| System | File |
+|---|---|
+| macOS 13 or newer | `.dmg`, for Apple silicon and Intel |
+| Windows 11 | `.exe` |
+| Ubuntu 22.04 or newer, Debian 12 or newer | `.deb` |
+| Fedora, openSUSE | `.rpm` |
+| Other Linux systems | `.tar.gz` |
 
-You need stable Rust, a native toolchain with libclang, Git, curl and
-OpenSSH. On macOS, `./hack/desktop-macos.sh` builds an app bundle.
-[Run it](docs/desktop.md#run-it) has the details and the packages for Linux.
-What each system does differently is under [On macOS](docs/desktop.md#on-macos),
-[On Linux](docs/desktop.md#on-linux) and [On
-Windows](docs/desktop.md#on-windows).
+[The guide](docs/desktop.md#install) has the steps for each, and says how to
+update or remove Omassh. What each system does differently is under
+[On macOS](docs/desktop.md#on-macos), [On Linux](docs/desktop.md#on-linux) and
+[On Windows](docs/desktop.md#on-windows).
 
 A new installation starts empty. Create a host, or import the ones your
 `~/.ssh/config` names.
@@ -82,19 +80,31 @@ Ctrl+Shift+K and Ctrl+Shift+P on Linux and Windows.
 
 Omassh was a terminal program through
 [v0.23.0](https://github.com/cuonggt/omassh/releases/tag/v0.23.0), the last
-release of that client. The desktop app keeps its own list of hosts and does
-not read that client's database. To bring hosts over, run
-`omassh export-ssh-config` there and import your SSH config here. Groups stay
-behind, and so does any host whose name has a space in it.
+release of that client. Homebrew and `go install` still install it, and
+[its guide](https://github.com/cuonggt/omassh/tree/v0.23.0/docs) is kept with
+that version.
 
-## Development
+The desktop app keeps its own list of hosts and does not read that client's
+database. To bring hosts over, run `omassh export-ssh-config` there and import
+your SSH config here. Keep what the command wrote, because the app saves only
+the names and OpenSSH looks up the rest in that file. Groups, tunnels, snippets
+and saved passwords stay behind, and so does any host whose name has a space
+in it.
+
+## Build from source
+
+From the repository root, in Git Bash if you are on Windows:
 
 ```sh
+./hack/desktop-deps.sh             # once: fetches Zig and Ghostty into .tools/
+cargo run --locked -p omassh-app
 cargo test --workspace --locked
 ```
 
-[Tests](docs/desktop.md#tests) covers the opt-in suites, which need no
-external host, and how the code is laid out.
+You need stable Rust, a native toolchain with libclang, Git, curl and
+OpenSSH. [Build from source](docs/desktop.md#build-from-source) has the details
+and the packages for Linux. [Tests](docs/desktop.md#tests) covers the opt-in
+suites, which need no external host, and how the code is laid out.
 
 ## License
 

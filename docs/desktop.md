@@ -5,7 +5,38 @@ starts empty, so create a host or [import your SSH
 config](#import-from-your-ssh-config) to begin. Omassh checks the local
 OpenSSH client and agent at launch. You decide when to connect.
 
-## Run it
+## Install
+
+Download the file for your system from the
+[latest release](https://github.com/cuonggt/omassh/releases/latest). Among the
+Linux files, `amd64` and `x86_64` are for Intel and AMD processors, `arm64` and
+`aarch64` for ARM.
+
+- **macOS 13 or newer.** Open the disk image and drag Omassh to Applications.
+- **Windows 11.** Run the installer. It installs for you alone, so it needs no
+  administrator. Nobody has signed it, which makes Windows say **Windows
+  protected your PC**. Choose **More info**, then **Run anyway**.
+- **Ubuntu 22.04, Debian 12 and newer.**
+  `sudo apt install ./omassh_*.deb`
+- **Fedora.** `sudo dnf install ./omassh-*.rpm`
+- **openSUSE.** `sudo zypper install --allow-unsigned-rpm ./omassh-*.rpm`
+- **Other Linux systems.** Install OpenSSH, fontconfig, `libxkbcommon-x11` and
+  [a Vulkan driver](#on-linux). Then unpack the archive:
+  `sudo tar -xzf omassh-*.tar.gz --strip-components=1 -C /usr/local`
+
+**To update, install the newer one the same way.** Your sessions and tunnels
+keep running. On macOS quit Omassh first, because Finder does not replace an
+app that is open. Elsewhere the window can stay open too, and you get the new
+version when you quit and open it again. Settings shows which one that is.
+
+**Removing Omassh keeps your hosts.** They stay in the [config
+folder](#local-data-and-recovery). On Windows end your sessions and tunnels
+first, or the uninstaller asks you to.
+
+Omassh has been exercised on Macs with Apple silicon and Intel, on Windows 11
+and on several Linux desktops. On macOS that was version 15 and newer.
+
+## Build from source
 
 Use stable Rust, a native development toolchain with libclang, Git, curl
 and OpenSSH. From the repository root, fetch Zig 0.16.0 and Ghostty at
@@ -39,9 +70,6 @@ which comes with Git for Windows. A program built this way only starts on the
 machine that built it. For one to take elsewhere, build with `--release`.
 [On Windows](#on-windows) lists what works differently there.
 
-This build has been exercised on Macs with Apple silicon and Intel, on Windows
-11 and on several Linux desktops.
-
 ## Packages
 
 One script for each system builds the release version and puts what people
@@ -55,28 +83,6 @@ would download into `target/download/`.
 
 Linux packages do not run on systems older than the one that built them.
 Build them on Ubuntu 22.04 to reach that, Debian 12 and everything newer.
-
-To install one:
-
-- **macOS.** Open the disk image and drag Omassh to Applications.
-- **Windows.** Run the installer. It installs for you alone, so it needs no
-  administrator. Nobody has signed it, which makes Windows say **Windows
-  protected your PC**. Choose **More info**, then **Run anyway**.
-- **Ubuntu and Debian.** `sudo apt install ./omassh_*.deb`
-- **Fedora.** `sudo dnf install ./omassh-*.rpm`
-- **openSUSE.** `sudo zypper install --allow-unsigned-rpm ./omassh-*.rpm`
-- **Other Linux systems.** Install OpenSSH, fontconfig, `libxkbcommon-x11` and
-  [a Vulkan driver](#on-linux). Then unpack the archive:
-  `sudo tar -xzf omassh-*.tar.gz --strip-components=1 -C /usr/local`
-
-**To update, install the newer one the same way.** Your sessions and tunnels
-keep running. On macOS quit Omassh first, because Finder does not replace an
-app that is open. Elsewhere the window can stay open too, and you get the new
-version when you quit and open it again. Settings shows which one that is.
-
-**Removing Omassh keeps your hosts.** They stay in the [config
-folder](#local-data-and-recovery). On Windows end your sessions and tunnels
-first, or the uninstaller asks you to.
 
 ## Local data and recovery
 

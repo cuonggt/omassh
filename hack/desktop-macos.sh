@@ -21,6 +21,9 @@ oldest=13.0
 if [ "${1:-}" = --release ]; then
     # Not for the quick one. Cargo would build everything again after it.
     export MACOSX_DEPLOYMENT_TARGET=$oldest
+    # Panic messages name the source files they come from. Without this the
+    # download would carry the home folder of whoever built it.
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
     out="$target/download"
     # An older image left here would get uploaded along with this one.
     rm -rf "$out"
