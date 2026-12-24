@@ -24,6 +24,7 @@ impl Shell {
             }
         })
         .detach();
+        view.update(cx, |t, _| t.use_option_as_alt(self.prefs.option_as_alt));
         self.terminals.insert(id, view);
     }
 

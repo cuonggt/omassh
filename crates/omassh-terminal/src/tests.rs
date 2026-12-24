@@ -25,12 +25,21 @@ fn key(vt: &mut Vt, name: &str) -> Vec<u8> {
         0,
         None,
         unshifted,
+        false,
     )
 }
 
 fn ctrl(vt: &mut Vt, name: &str) -> Vec<u8> {
     let (k, _, unshifted) = vt::map_key(name).expect("a key libghostty knows");
-    vt.encode_key(k, vt::mods(false, true, false, false), 0, None, unshifted)
+    let control = vt::mods(false, true, false, false);
+    vt.encode_key(k, control, 0, None, unshifted, false)
+}
+
+/// `typed` is what the system makes of the keys by itself.
+fn press(keys: &'static str, typed: Option<&str>, option_is_alt: bool) -> Vec<u8> {
+    let mut stroke = gpui::Keystroke::parse(keys).unwrap();
+    stroke.key_char = typed.map(Into::into);
+    crate::view::press(&mut vt(), &stroke, option_is_alt)
 }
 
 /// Runs one line in the system's shell until its output ends, answering what
@@ -144,6 +153,39 @@ fn a_selection_is_there_for_the_middle_button_and_so_is_one_from_elsewhere(
     shows(cx, "from another program");
 }
 
+// Telex would make a `∫` of Option+B before the terminal ever saw it.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+#[ignore = "requires a local PTY"]
+fn an_input_method_gets_the_letters_but_not_an_option_that_means_alt(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{prelude::*, *};
+    struct Pane(Entity<crate::TerminalView>);
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.clone()
+        }
+    }
+    cx.executor().allow_parking();
+    let (pane, cx) = cx.add_window_view(|_, cx| {
+        let cat = std::path::Path::new("/bin/cat");
+        Pane(crate::TerminalView::open(cat, &[], None, theme(), 14, cx).unwrap())
+    });
+    let view = pane.read_with(cx, |pane, _| pane.0.clone());
+    let mut first = |held, option_is_alt| {
+        cx.simulate_modifiers_change(held);
+        cx.update(|window, cx| {
+            view.update(cx, |t, _| t.use_option_as_alt(option_is_alt));
+            let mut input = crate::view::TerminalInput { view: view.clone() };
+            input.prefers_ime_for_printable_keys(window, cx)
+        })
+    };
+    assert!(first(Modifiers::default(), true));
+    assert!(first(Modifiers::alt(), false));
+    assert!(!first(Modifiers::alt(), true));
+}
+
 #[test]
 fn colours_written_by_a_program_come_back_in_the_frame() {
     let mut vt = vt();
@@ -171,6 +213,50 @@ fn control_keys_and_arrows_follow_the_programs_cursor_key_mode() {
     // DECCKM, as vim and less set it: arrows switch to SS3.
     vt.write(b"\x1b[?1h");
     assert_eq!(key(&mut vt, "up"), b"\x1bOA");
+}
+
+#[test]
+fn alt_puts_an_escape_before_the_letter_and_option_does_so_once_it_is_told_to() {
+    // On a US keyboard Option+E is an accent that waits for its letter.
+    for (keys, option, letter) in [
+        ("alt-b", "∫", "b"),
+        ("alt-e", "´", "e"),
+        ("alt-shift-f", "Ï", "F"),
+        ("alt-.", "≥", "."),
+        ("alt->", "˘", ">"),
+    ] {
+        let mac = cfg!(target_os = "macos");
+        let typed = Some(if mac { option } else { letter });
+        let alt = format!("\x1b{letter}").into_bytes();
+        assert_eq!(press(keys, typed, true), alt, "{keys}");
+        let plain = if mac { vec![] } else { alt };
+        assert_eq!(press(keys, typed, false), plain, "{keys}");
+    }
+    assert_eq!(press("alt-space", Some(" "), true), b"\x1b ");
+    assert_eq!(press("ctrl-alt-b", None, true), b"\x1b\x02");
+    // Without Option nothing changes.
+    for on in [true, false] {
+        assert!(press("b", Some("b"), on).is_empty());
+        assert_eq!(press("ctrl-c", None, on), b"\x03");
+        assert_eq!(press("alt-backspace", None, on), b"\x1b\x7f");
+    }
+}
+
+#[test]
+fn alt_with_an_arrow_moves_by_a_word_the_way_each_systems_terminals_do() {
+    let mac = cfg!(target_os = "macos");
+    for on in [true, false] {
+        let (back, on_) = (press("alt-left", None, on), press("alt-right", None, on));
+        if mac {
+            assert_eq!((&back[..], &on_[..]), (&b"\x1bb"[..], &b"\x1bf"[..]));
+        } else {
+            assert_eq!(
+                (&back[..], &on_[..]),
+                (&b"\x1b[1;3D"[..], &b"\x1b[1;3C"[..])
+            );
+        }
+        assert_eq!(press("alt-up", None, on), b"\x1b[1;3A");
+    }
 }
 
 #[test]

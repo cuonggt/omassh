@@ -121,7 +121,16 @@ impl Shell {
                 Cmd::Addresses,
                 Icon::Server,
             ),
+            (
+                "Use Option as Alt",
+                self.prefs.option_as_alt,
+                Cmd::OptionKey,
+                Icon::Term,
+            ),
         ] {
+            if cmd == Cmd::OptionKey && !cfg!(target_os = "macos") {
+                continue;
+            }
             let state = if cmd == Cmd::Theme {
                 label(if on { "Light" } else { "Dark" }, c.blue)
             } else {

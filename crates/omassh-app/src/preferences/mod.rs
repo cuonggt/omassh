@@ -128,7 +128,7 @@ impl Shell {
 
     fn install_config(&mut self, data: Snapshot, cx: &mut Context<Self>) {
         let before = self.prefs.terminal_theme();
-        let font = self.prefs.font;
+        let (font, option) = (self.prefs.font, self.prefs.option_as_alt);
         if data.settings_changed(&self.preferences.snapshot) {
             self.preferences.settings_error = match data.settings() {
                 Ok(mut next) => {
@@ -143,7 +143,9 @@ impl Shell {
         }
         self.preferences.reload(data, self.prefs.theme_name());
         self.prefs.palette = Some(self.preferences.themes[self.theme_index()].1);
-        if font != self.prefs.font || before != self.prefs.terminal_theme() {
+        if (font, option) != (self.prefs.font, self.prefs.option_as_alt)
+            || before != self.prefs.terminal_theme()
+        {
             self.configure_terminals(cx)
         }
     }
@@ -192,7 +194,8 @@ impl Shell {
         let theme = self.prefs.terminal_theme();
         for view in self.terminals.values() {
             view.update(cx, |term, cx| {
-                term.configure(theme.clone(), self.prefs.font, cx)
+                term.configure(theme.clone(), self.prefs.font, cx);
+                term.use_option_as_alt(self.prefs.option_as_alt);
             });
         }
     }

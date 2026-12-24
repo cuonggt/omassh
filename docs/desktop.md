@@ -642,6 +642,11 @@ shows the focused pane until there is room again.
 | Detach pane | Cmd+W | Ctrl+Shift+W |
 | Clear terminal | Ctrl+L | Ctrl+L |
 
+Option+Left and Right, or Alt+Left and Right, go to the program in the
+terminal while a tab has only one pane. On macOS they move the cursor by a
+word there, as they do in Terminal. To have them with several panes as well,
+[give the pane commands other shortcuts](#shortcuts).
+
 In a picker use the arrow keys and Enter. In a host picker Shift+Enter splits
 right and Alt+Enter splits down (Option on macOS). Escape dismisses a picker
 or restores a zoomed pane.
@@ -754,7 +759,7 @@ Set `OMASSH_APP_HOME` to isolate preferences and saved connections.
 
 | File | What it controls |
 |---|---|
-| `settings.json` | Theme name, terminal font size, sidebar, address visibility and saved window bounds |
+| `settings.json` | Theme name, terminal font size, sidebar, address visibility, the Option key and saved window bounds |
 | `themes/<name>.json` | Terminal palette and optional interface colors |
 | `keys.json` | Shortcut overrides for workspace commands |
 
@@ -844,6 +849,11 @@ numbered tab selection and local form or confirmation keys keep their
 separate behavior. Bindings only invoke the listed app commands.
 
 ## On macOS
+
+**Option types characters** such as `ƒ` and `∫` until you turn on **Use Option
+as Alt** in Settings. Option+F and Option+B then move by a word in most shells,
+and Option works as Alt or Meta in Emacs, tmux and others. In `settings.json`
+this is `option_as_alt`.
 
 The first time you connect to a machine on your own network, macOS asks
 whether Omassh may reach it. That connection can fail before you have

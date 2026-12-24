@@ -755,10 +755,15 @@ impl Vt {
         consumed: GhosttyMods,
         text: Option<&str>,
         unshifted: Option<char>,
+        option_is_alt: bool,
     ) -> Vec<u8> {
         unsafe {
             ghostty_key_encoder_setopt_from_terminal(self.keys, self.term);
-            let option: GhosttyOptionAsAlt = GHOSTTY_OPTION_AS_ALT_FALSE;
+            let option: GhosttyOptionAsAlt = if option_is_alt {
+                GHOSTTY_OPTION_AS_ALT_TRUE
+            } else {
+                GHOSTTY_OPTION_AS_ALT_FALSE
+            };
             ghostty_key_encoder_setopt(
                 self.keys,
                 GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,

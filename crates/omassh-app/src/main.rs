@@ -109,6 +109,7 @@ enum Cmd {
     Sidebar,
     Theme,
     Addresses,
+    OptionKey,
     Size(i8),
     Reset,
     Clear,
@@ -332,7 +333,8 @@ impl Shell {
         if let Pref(action) = cmd {
             return self.preferences_action(action, cx);
         }
-        if self.overlay == Some(Overlay::Settings) && !matches!(cmd, Size(_) | Addresses | Sidebar)
+        if self.overlay == Some(Overlay::Settings)
+            && !matches!(cmd, Size(_) | Addresses | OptionKey | Sidebar)
         {
             self.close_preferences(cx);
         }
@@ -580,6 +582,7 @@ impl Shell {
                 self.prefs.palette = None;
             }
             Addresses => self.prefs.show_addresses = !self.prefs.show_addresses,
+            OptionKey => self.prefs.option_as_alt = !self.prefs.option_as_alt,
             Size(n) => self.prefs.font = self.prefs.font.saturating_add_signed(n).clamp(11, 22),
             Reset => self.prefs = Settings::default(),
             Clear => {
@@ -588,7 +591,12 @@ impl Shell {
                 }
             }
         }
-        if settings && matches!(cmd, Theme | Addresses | Size(_) | Reset | Sidebar) {
+        if settings
+            && matches!(
+                cmd,
+                Theme | Addresses | OptionKey | Size(_) | Reset | Sidebar
+            )
+        {
             self.overlay = Some(Overlay::Settings);
         }
         if before != self.prefs {
@@ -597,6 +605,7 @@ impl Shell {
             }
             if before.terminal_theme() != self.prefs.terminal_theme()
                 || before.font != self.prefs.font
+                || before.option_as_alt != self.prefs.option_as_alt
             {
                 self.configure_terminals(cx);
             }
@@ -883,12 +892,7 @@ impl Shell {
                     I::SplitDown,
                     Split(Axis::Down),
                 );
-                if self.ws.space().tabs[self.ws.space().current]
-                    .layout
-                    .ids()
-                    .len()
-                    > 1
-                {
+                if self.ws.is_split() {
                     add(
                         "Zoom or restore pane",
                         self.hint(Shortcut::Zoom),

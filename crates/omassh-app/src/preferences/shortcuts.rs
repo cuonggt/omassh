@@ -113,7 +113,11 @@ impl Shortcut {
             Self::Rename => Cmd::Show(Overlay::Rename(active?)),
             Self::SplitRight => Cmd::Split(Axis::Right),
             Self::SplitDown => Cmd::Split(Axis::Down),
-            Self::NextPane | Self::PrevPane => Cmd::NextPane(self == Self::PrevPane),
+            // With one pane there is nowhere to go, and the program in it can
+            // have the key. A shell moves by a word on the defaults.
+            Self::NextPane | Self::PrevPane if s.ws.is_split() => {
+                Cmd::NextPane(self == Self::PrevPane)
+            }
             Self::Zoom => Cmd::Zoom,
             Self::Detach => Cmd::Detach(active?),
             Self::Find if s.terminal().is_some() => Cmd::Show(Overlay::Find(active?)),

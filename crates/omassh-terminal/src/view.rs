@@ -77,6 +77,7 @@ pub struct TerminalView {
     focus: FocusHandle,
     theme: Theme,
     font_size: Pixels,
+    option_is_alt: bool,
     told: (u16, u16),
     cell: CellMetrics,
     origin: Point<Pixels>,
@@ -88,6 +89,75 @@ pub struct TerminalView {
     pub exit: Option<Exit>,
     _reader: Task<()>,
     _quit: Subscription,
+}
+
+/// What a key press sends, or nothing if it is plain text. That comes from the
+/// platform's text input.
+pub(crate) fn press(vt: &mut Vt, k: &Keystroke, option_is_alt: bool) -> Vec<u8> {
+    const MAC: bool = cfg!(target_os = "macos");
+    let m = &k.modifiers;
+    let named = matches!(
+        k.key.as_str(),
+        "enter"
+            | "tab"
+            | "escape"
+            | "backspace"
+            | "delete"
+            | "insert"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+    ) || k
+        .key
+        .strip_prefix('f')
+        .is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)));
+    let meta = m.alt && (!MAC || option_is_alt);
+    if !(named || m.control || meta) {
+        return vec![];
+    }
+    // Terminal and the others on a Mac send these for a word back and a word
+    // on. Zsh knows them there, and not what the arrow itself would send.
+    if MAC && m.alt && !m.control && !m.shift {
+        match k.key.as_str() {
+            "left" => return b"\x1bb".into(),
+            "right" => return b"\x1bf".into(),
+            _ => (),
+        }
+    }
+    let Some((key, shifted, unshifted)) = vt::map_key(&k.key) else {
+        return vec![];
+    };
+    let mods = vt::mods(m.shift || shifted, m.control, m.alt, false);
+    let text = if k.key == "space" {
+        Some(" ".to_owned())
+    } else if MAC && meta && !named && !m.control {
+        // Option has already made a character of its own out of this key.
+        Some(if m.shift {
+            k.key.to_uppercase()
+        } else {
+            k.key.clone()
+        })
+    } else {
+        k.key_char.clone()
+    };
+    let consumed = if m.shift || shifted {
+        vt::mods(true, false, false, false)
+    } else {
+        0
+    };
+    vt.encode_key(
+        key,
+        mods,
+        consumed,
+        text.as_deref(),
+        unshifted,
+        option_is_alt,
+    )
 }
 
 impl TerminalView {
@@ -214,6 +284,7 @@ impl TerminalView {
                 focus: cx.focus_handle(),
                 theme,
                 font_size: px(font_size as f32),
+                option_is_alt: false,
                 told: (0, 0),
                 cell: CellMetrics {
                     width: px(8.),
@@ -290,6 +361,11 @@ impl TerminalView {
         }
         self.font_size = px(size as f32);
         cx.notify();
+    }
+
+    /// Elsewhere Alt is Alt, whatever settings brought over from a Mac say.
+    pub fn use_option_as_alt(&mut self, on: bool) {
+        self.option_is_alt = on && cfg!(target_os = "macos");
     }
 
     fn vt(&self) -> MutexGuard<'_, Vt> {
@@ -405,7 +481,6 @@ impl TerminalView {
             || self.marked.is_some()
             || ev.prefer_character_input
             || (m.control && k.key == "tab")
-            || (m.alt && matches!(k.key.as_str(), "left" | "right"))
             // Windows closes a window with one and opens its menu with the other.
             || (cfg!(windows) && m.alt && !m.control && matches!(k.key.as_str(), "f4" | "space"))
             || (!cfg!(target_os = "macos")
@@ -414,47 +489,8 @@ impl TerminalView {
         {
             return;
         }
-        let named = matches!(
-            k.key.as_str(),
-            "enter"
-                | "tab"
-                | "escape"
-                | "backspace"
-                | "delete"
-                | "insert"
-                | "home"
-                | "end"
-                | "pageup"
-                | "pagedown"
-                | "up"
-                | "down"
-                | "left"
-                | "right"
-        ) || k
-            .key
-            .strip_prefix('f')
-            .is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)));
-        let meta = m.alt && !cfg!(target_os = "macos");
-        if !(named || m.control || meta) {
-            return; // plain text: the platform's text input brings it
-        }
-        let Some((key, shifted, unshifted)) = vt::map_key(&k.key) else {
-            return;
-        };
-        let mods = vt::mods(m.shift || shifted, m.control, m.alt, false);
-        let text = if k.key == "space" {
-            Some(" ".to_owned())
-        } else {
-            k.key_char.clone()
-        };
-        let consumed = if m.shift || shifted {
-            vt::mods(true, false, false, false)
-        } else {
-            0
-        };
-        let bytes = self
-            .vt()
-            .encode_key(key, mods, consumed, text.as_deref(), unshifted);
+        let option_is_alt = self.option_is_alt;
+        let bytes = press(&mut self.vt(), k, option_is_alt);
         if !bytes.is_empty() {
             self.input(&bytes, cx);
             cx.stop_propagation();
@@ -710,7 +746,7 @@ impl TerminalView {
             };
             let mut out = Vec::new();
             for _ in 0..n.min(10) {
-                out.extend(self.vt().encode_key(key, 0, 0, None, None));
+                out.extend(self.vt().encode_key(key, 0, 0, None, None, false));
             }
             self.write(&out);
         } else {
@@ -1203,8 +1239,8 @@ impl Element for TerminalElement {
 /// than GPUI's `ElementInputHandler` for one method: press-and-hold. Left
 /// on, macOS answers a held `j` with the accent menu instead of repeating
 /// it, and a terminal is where people hold `j`.
-struct TerminalInput {
-    view: Entity<TerminalView>,
+pub(crate) struct TerminalInput {
+    pub(crate) view: Entity<TerminalView>,
 }
 
 impl InputHandler for TerminalInput {
@@ -1309,8 +1345,9 @@ impl InputHandler for TerminalInput {
         false
     }
 
-    fn prefers_ime_for_printable_keys(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
-        // With a CJK or Vietnamese input method active, letters compose.
-        true
+    fn prefers_ime_for_printable_keys(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        // With a CJK or Vietnamese input method active, letters compose. With
+        // an Option that means Alt they are commands, and must not get there.
+        !(window.modifiers().alt && self.view.read(cx).option_is_alt)
     }
 }

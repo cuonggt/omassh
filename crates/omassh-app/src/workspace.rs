@@ -199,6 +199,11 @@ impl Workspace {
         let s = self.space_mut();
         s.current = wrap(s.current, s.tabs.len(), backwards);
     }
+    pub fn is_split(&self) -> bool {
+        let space = self.space();
+        let tab = space.tabs.get(space.current);
+        tab.is_some_and(|t| matches!(t.layout, Layout::Pair { .. }))
+    }
     pub fn cycle_pane(&mut self, backwards: bool) {
         if let Some(t) = self.space_mut().current_mut() {
             let ids = t.layout.ids();

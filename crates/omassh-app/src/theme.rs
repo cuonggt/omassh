@@ -14,6 +14,8 @@ pub struct Settings {
     pub sidebar: bool,
     pub font: u8,
     pub show_addresses: bool,
+    /// Only a Mac asks. There Option types characters of its own.
+    pub option_as_alt: bool,
     pub window: Option<[f32; 4]>,
 }
 
@@ -27,6 +29,7 @@ impl Default for Settings {
             sidebar: true,
             font: 14,
             show_addresses: false,
+            option_as_alt: false,
             window: None,
         }
     }

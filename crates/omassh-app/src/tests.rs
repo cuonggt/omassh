@@ -153,6 +153,37 @@ fn clicking_settings_applies_appearance_and_the_sidebar_drag_resizes(cx: &mut Te
     shell.read_with(cx, |s, _| assert!(!s.prefs.sidebar));
 }
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn option_can_be_told_to_be_alt_and_defaults_take_that_back(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    click(cx, "Settings");
+    click(cx, "Use Option as Alt");
+    shell.read_with(cx, |s, _| {
+        assert!(s.prefs.option_as_alt);
+        assert_eq!(s.overlay, Some(Overlay::Settings));
+    });
+    click(cx, "Restore defaults");
+    shell.read_with(cx, |s, _| assert!(!s.prefs.option_as_alt));
+}
+
+#[gpui::test]
+fn alt_arrows_belong_to_the_program_until_there_is_another_pane(cx: &mut TestAppContext) {
+    use crate::preferences::Shortcut::{NextPane, PrevPane};
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    let taken = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            [NextPane, PrevPane].map(|key| key.command(s, cx).is_some())
+        })
+    };
+    assert_eq!(taken(cx), [false, false]);
+    keys(cx, "cmd-d", "ctrl-shift-d");
+    assert_eq!(taken(cx), [true, true]);
+    let first = shell.read_with(cx, |s, _| s.ws.active());
+    cx.simulate_keystrokes("alt-right");
+    shell.read_with(cx, |s, _| assert_ne!(s.ws.active(), first));
+}
+
 #[gpui::test]
 fn a_second_host_can_join_the_tab_without_changing_the_first_shell(cx: &mut TestAppContext) {
     let (shell, cx) = cx.add_window_view(Shell::new);
