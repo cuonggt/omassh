@@ -1557,7 +1557,7 @@ impl Render for Shell {
         {
             content = content.child(self.modal(o, cx))
         }
-        if self.saving {
+        if self.saving && !self.connecting {
             content = content.child(
                 self.frame
                     .round(div().absolute().inset_0())

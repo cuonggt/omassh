@@ -812,6 +812,23 @@ fn choosing_an_ssh_destination_always_reviews_before_starting_a_process(cx: &mut
     });
 }
 
+/// The session that a confirmed review opens, once ssh has been asked for its
+/// settings.
+pub(crate) fn opened(
+    shell: &gpui::Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> gpui::Entity<omassh_terminal::TerminalView> {
+    let start = std::time::Instant::now();
+    loop {
+        cx.run_until_parked();
+        if let Some(view) = shell.read_with(cx, |s, _| s.terminal().cloned()) {
+            return view;
+        }
+        assert!(start.elapsed().as_secs() < 20, "no session opened");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[gpui::test]
 #[ignore = "requires OpenSSH, a local PTY and loopback"]
 fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut TestAppContext) {
@@ -908,7 +925,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
         std::fs::read(scratch.join("known_hosts")).unwrap()
     );
     click(cx, "Connect now");
-    let view = shell.read_with(cx, |s, _| s.terminal().expect("session started").clone());
+    let view = opened(&shell, cx);
     let wait = |cx: &mut VisualTestContext, expected: &str| {
         let start = Instant::now();
         loop {
@@ -1078,7 +1095,7 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
     std::fs::write(scratch.join("known_hosts"), "").unwrap();
     keys(cx, "cmd-shift-o", "ctrl-shift-o");
     cx.simulate_keystrokes("l o o p b a c k enter enter");
-    let rejected = shell.read_with(cx, |s, _| s.terminal().unwrap().clone());
+    let rejected = opened(&shell, cx);
     let start = Instant::now();
     loop {
         cx.run_until_parked();

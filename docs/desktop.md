@@ -527,7 +527,11 @@ your machine. Closing a tab, hiding a pane and quitting all leave it live.
   to retry the existing session. Only one window can control a profile.
 - **Ended** or **SSH disconnected** means the client exited. **Session lost**
   means the background process could not be found. A reboot, logout,
-  network failure or server timeout can end a connection. Review a new
+  network failure or server timeout can end a connection. A lost network shows
+  within about two minutes. OpenSSH asks a quiet server every 30 seconds
+  whether it is still there, and gives up after three questions without an
+  answer. Your own `ServerAliveInterval` or `ServerAliveCountMax` in your SSH
+  config comes first. Review a new
   connection with **Reconnect**, or close the old record with the square
   button. Check the host settings before confirming. Reconnect opens a
   fresh login in the same pane, preserving its name, tab and split layout.

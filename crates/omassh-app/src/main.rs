@@ -145,6 +145,8 @@ struct Shell {
     checking: Option<Task<()>>,
     reachability: Option<probe::Status>,
     handing_off: bool,
+    /// Over too soon to dim the window for it.
+    connecting: bool,
     saving: bool,
     guard_enter: bool,
     resume: Option<resume::WorkspaceFile>,
@@ -211,6 +213,7 @@ impl Shell {
             checking: None,
             reachability: None,
             handing_off: false,
+            connecting: false,
             saving: false,
             guard_enter: false,
             terminals: HashMap::new(),
@@ -407,8 +410,8 @@ impl Shell {
             self.close_find(id, cx);
         }
         self.query_selected = false;
-        if cmd == SavedLogin {
-            return self.saved_login(cx);
+        if matches!(cmd, ConfirmConnect | SavedLogin) {
+            return self.log_in(cmd == SavedLogin, cx);
         }
         if let Form(action) = cmd {
             self.form_action(action, cx);
@@ -440,18 +443,10 @@ impl Shell {
         match cmd {
             Pref(_) | Space(_) | ActivityAction(_) | Snip(_) | Import(_) | File(_)
             | SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey
-            | External | Probe | SavedLogin | Step(_) | SaveName(_) => {
+            | External | Probe | ConfirmConnect | SavedLogin | Step(_) | SaveName(_) => {
                 unreachable!()
             }
             EraseHistory => self.erase_history(previous),
-            ConfirmConnect => {
-                if let Some((host, axis, replace)) = self.review_target(previous)
-                    && let Err(message) = self.connect(host, axis, replace, None, cx)
-                {
-                    self.connect_error = Some(message);
-                    self.overlay = previous;
-                }
-            }
             RefreshSsh => {
                 self.overlay = Some(Overlay::Diagnostics);
                 self.check_ssh(cx);

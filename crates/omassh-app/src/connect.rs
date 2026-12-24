@@ -8,6 +8,7 @@ use crate::{
     theme::*,
     workspace::Axis,
 };
+use futures_lite::future;
 use gpui::{prelude::*, *};
 use omassh_terminal::TerminalView;
 use std::{collections::HashSet, ffi::OsString, path::Path};
@@ -450,6 +451,29 @@ impl Plan {
     }
 }
 
+/// A terminal whose network went away looks just like one that waits. This has
+/// ssh ask a quiet server whether it is still there, and end if it is not.
+///
+/// It is slower to give up than a tunnel, because a shell cannot be restarted
+/// where it was. An interval in the config is left alone. Asking ssh for it
+/// runs the commands of a `Match exec`, so only do this once the user has
+/// confirmed the connection.
+pub(super) async fn keep_alive(client: &Path, args: &mut Vec<OsString>) {
+    let unset = future::or(
+        async {
+            let config = crate::probe::settings(client, args).await?;
+            Some(config.lines().any(|line| line == "serveraliveinterval 0"))
+        },
+        async {
+            async_io::Timer::after(std::time::Duration::from_secs(3)).await;
+            None
+        },
+    );
+    if unset.await == Some(true) {
+        args.splice(0..0, ["-o".into(), "ServerAliveInterval=30".into()]);
+    }
+}
+
 pub fn direct_login(config: &str) -> Result<(), &'static str> {
     for line in config.lines() {
         if let Some(("proxyjump" | "proxycommand", value)) = line.split_once(' ')
@@ -508,30 +532,43 @@ impl Shell {
             .map_err(|_| "Open SSH diagnostics and check the client installation.")
     }
 
-    pub fn saved_login(&mut self, cx: &mut Context<Self>) {
+    /// Signs in from the open review, at ssh's own prompt or with the saved
+    /// password.
+    pub fn log_in(&mut self, saved: bool, cx: &mut Context<Self>) {
         let Some((host, axis, replace)) = self.review_target(self.overlay) else {
             return;
         };
-        let Some(reference) = plan(&self.ws.catalog, host).ok().and_then(|p| p.saved) else {
+        let ready = self.launch_plan(host).and_then(|plan| {
+            // Without a workspace to keep the session in there is none to open.
+            if let (None, Some(message)) = (&self.resume, self.resume_warning) {
+                return Err(message);
+            }
+            Ok((plan, self.client()?.to_owned()))
+        });
+        self.connect_error = ready.as_ref().err().copied();
+        cx.notify();
+        let Ok((mut plan, client)) = ready else {
             return;
         };
-        if self.resume.is_none()
-            && let Some(message) = self.resume_warning
-        {
-            self.connect_error = Some(message);
-            cx.notify();
-            return;
-        }
-        if self.client().is_err() {
+        let reference = plan.saved.clone().filter(|_| saved);
+        if saved && reference.is_none() {
             return;
         }
         self.saving = true;
-        let read = cx.background_spawn(async move { vault::read(&reference) });
+        self.connecting = !saved;
+        let prepare = cx.background_spawn(async move {
+            let secret = reference.map(|r| vault::read(&r)).transpose()?;
+            keep_alive(&client, &mut plan.args).await;
+            Ok((plan, secret))
+        });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let result = prepare.await;
             let _ = this.update(cx, |s, cx| {
                 s.saving = false;
-                match result.and_then(|value| s.connect(host, axis, replace, Some(value), cx)) {
+                s.connecting = false;
+                let result =
+                    result.and_then(|(plan, key)| s.connect(host, axis, replace, plan, key, cx));
+                match result {
                     Ok(()) => s.dispatch(Cmd::Dismiss, cx),
                     Err(message) => {
                         s.connect_error = Some(message);
@@ -541,7 +578,6 @@ impl Shell {
             });
         })
         .detach();
-        cx.notify();
     }
 
     pub fn launch_plan(&self, host: Id) -> Result<Plan, &'static str> {
@@ -560,11 +596,12 @@ impl Shell {
         build(&self.ws.catalog, host, purpose, ssh)
     }
 
-    pub fn connect(
+    fn connect(
         &mut self,
         host: Id,
         axis: Option<Axis>,
         replace: Option<Id>,
+        mut plan: Plan,
         secret: Option<Secret>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
@@ -573,7 +610,6 @@ impl Shell {
         {
             return Err("Session changed. Review it again.");
         }
-        let mut plan = self.launch_plan(host)?;
         let password = if let Some(value) = secret {
             if plan.saved.is_none() {
                 return Err("Use the OpenSSH prompt for this host.");
@@ -1188,6 +1224,30 @@ mod tests {
         assert_eq!(option(&args, "--"), Some("::1"));
         assert_eq!(option(&args, "-l"), None);
         assert!(!args.iter().any(|a| a == "StrictHostKeyChecking=no"));
+    }
+
+    #[test]
+    fn a_terminal_asks_a_quiet_server_unless_the_config_says_how_often() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        for (text, asks) in [
+            ("", true),
+            ("Host other\n  ServerAliveInterval 90\n", true),
+            ("Host 192.0.2.*\n  ServerAliveInterval 90\n", false),
+            // ssh explains this one better, in the terminal.
+            ("Nonsense yes\n", false),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            let original = ["-F".into(), config.clone().into(), "192.0.2.1".into()];
+            let mut args: Vec<OsString> = original.to_vec();
+            let client = std::path::Path::new(omassh_loopback::CLIENT);
+            futures_lite::future::block_on(super::keep_alive(client, &mut args));
+            let added = args.split_off(0);
+            let (added, rest) = added.split_at(added.len() - original.len());
+            assert_eq!(rest, original);
+            let expected: &[&str] = &["-o", "ServerAliveInterval=30"];
+            assert_eq!(added, if asks { expected } else { &[] }, "{text}");
+        }
     }
 
     #[test]

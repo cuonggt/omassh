@@ -58,7 +58,8 @@ fn parse_config(config: &str) -> Option<Target> {
     })
 }
 
-async fn resolve(client: &Path, args: &[OsString]) -> Option<Target> {
+/// What OpenSSH makes of the arguments and its config.
+pub(super) async fn settings(client: &Path, args: &[OsString]) -> Option<String> {
     let mut child = openssh::probe_command(client, "-G")
         .args(args)
         .stderr(async_process::Stdio::null())
@@ -75,7 +76,11 @@ async fn resolve(client: &Path, args: &[OsString]) -> Option<Target> {
     if bytes.len() > 65536 || !child.status().await.ok()?.success() {
         return None;
     }
-    parse_config(std::str::from_utf8(&bytes).ok()?)
+    String::from_utf8(bytes).ok()
+}
+
+async fn resolve(client: &Path, args: &[OsString]) -> Option<Target> {
+    parse_config(&settings(client, args).await?)
 }
 
 async fn direct(target: Target) -> Status {

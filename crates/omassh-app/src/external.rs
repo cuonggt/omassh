@@ -121,14 +121,17 @@ impl Shell {
         if self.resume.is_none() && self.resume_warning.is_some() {
             return;
         }
-        let (Ok(plan), Ok(client)) = (self.launch_plan(host), self.client()) else {
+        let (Ok(mut plan), Ok(client)) = (self.launch_plan(host), self.client()) else {
             return;
         };
         let client = client.to_owned();
         self.handing_off = true;
         self.saving = true;
         self.connect_error = None;
-        let task = cx.background_spawn(async move { launch(&client, &plan.args).await });
+        let task = cx.background_spawn(async move {
+            crate::connect::keep_alive(&client, &mut plan.args).await;
+            launch(&client, &plan.args).await
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {

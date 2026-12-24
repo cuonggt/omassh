@@ -289,7 +289,7 @@ fn an_imported_host_logs_in_with_what_its_config_says(cx: &mut TestAppContext) {
     primary(cx, "shift-o");
     cx.simulate_input("imported");
     cx.simulate_keystrokes("enter enter");
-    let view = shell.read_with(cx, |s, _| s.terminal().expect("a session").clone());
+    let view = crate::tests::opened(&shell, cx);
     // The server knows one user with one key, so a prompt means both arrived.
     let begun = Instant::now();
     loop {
