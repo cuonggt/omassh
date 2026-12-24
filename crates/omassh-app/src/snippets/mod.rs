@@ -6,7 +6,9 @@ mod run;
 mod tests;
 mod view;
 
-use crate::{Cmd, Id, Overlay, Shell, background::Launch, catalog::Snippet, workspace};
+use crate::{
+    Cmd, Id, Overlay, Shell, background::Launch, catalog::Snippet, connect::Use, workspace,
+};
 use edit::Draft;
 use gpui::{Context, KeyDownEvent, ScrollHandle, Task, Window};
 use run::{Event, State};
@@ -292,8 +294,9 @@ impl Shell {
         }
         let mut targets = Vec::new();
         for &host in &self.snippets.selected {
-            let plan = self.launch_plan(host)?.into_script()?;
+            let plan = self.client_plan(host, Use::Script)?;
             let launch = self.unattended_launch(host, &plan)?;
+            let jump_key = plan.jump_key();
             let c = plan.connection;
             let mut route = if c.user.is_empty() {
                 c.addr
@@ -303,14 +306,18 @@ impl Shell {
             if !c.jump.is_empty() {
                 route.push_str(&format!(" via {}", c.jump));
             }
+            let mut auth = if plan.saved.is_some() {
+                "Saved password · One attempt".into()
+            } else {
+                plan.auth
+            };
+            if let Some(key) = jump_key {
+                auth.push_str(&format!("  ·  Jump key  ·  {key}"));
+            }
             targets.push(Target {
                 name: c.name,
                 route,
-                auth: if plan.saved.is_some() {
-                    "Saved password · One attempt".into()
-                } else {
-                    plan.auth
-                },
+                auth,
                 launch,
             });
         }
@@ -545,11 +552,12 @@ impl Shell {
                 Err(reason) => {
                     // A selection may include hidden matches. Reveal the first
                     // invalid route so the user can deselect it with Space.
-                    if let Some(&host) = self.snippets.selected.iter().find(|&&host| {
-                        self.launch_plan(host)
-                            .and_then(|p| p.into_script())
-                            .is_err()
-                    }) {
+                    if let Some(&host) = self
+                        .snippets
+                        .selected
+                        .iter()
+                        .find(|&&host| self.client_plan(host, Use::Script).is_err())
+                    {
                         self.query.clear();
                         self.choice = self
                             .snip_items()

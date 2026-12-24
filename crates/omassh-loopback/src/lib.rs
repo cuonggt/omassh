@@ -18,7 +18,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
     time::Duration,
 };
 use tempfile::TempDir;
@@ -116,6 +119,7 @@ pub struct Server {
     pub password: String,
     /// Where an SFTP session starts, empty at first.
     pub files: PathBuf,
+    beyond: Arc<AtomicU16>,
     runtime: Option<Runtime>,
 }
 
@@ -164,8 +168,10 @@ impl Server {
             auth_rejection_time: Duration::ZERO,
             ..Default::default()
         };
+        let beyond = Arc::default();
         let host = Host {
             port,
+            beyond: Arc::clone(&beyond),
             login,
             key: client.public_key().clone(),
             password: password.clone(),
@@ -177,8 +183,14 @@ impl Server {
             port,
             password,
             files,
+            beyond,
             runtime: Some(runtime),
         }
+    }
+
+    /// Makes this one a jump host, which also forwards to `next`.
+    pub fn lead_to(&self, next: &Server) {
+        self.beyond.store(next.port, Ordering::Relaxed);
     }
 
     /// Drops every connection at once, as a host that goes down does.
@@ -223,6 +235,7 @@ Host fixture-destination
 
 struct Host {
     port: u16,
+    beyond: Arc<AtomicU16>,
     login: Login,
     key: PublicKey,
     password: String,
@@ -371,7 +384,8 @@ impl server::Handler for Peer {
         session.channel_success(id)
     }
 
-    // Forwarding reaches this server and nothing else on the machine.
+    // Forwarding reaches this server and the one it leads to. Nothing else on
+    // the machine, so a jump that skips a hop fails here.
     async fn channel_open_direct_tcpip(
         &mut self,
         channel: Channel<Msg>,
@@ -382,9 +396,10 @@ impl server::Handler for Peer {
         reply: ChannelOpenHandle,
         _: &mut Session,
     ) -> Result {
+        let known = [self.host.port, self.host.beyond.load(Ordering::Relaxed)];
         if address == "127.0.0.1"
-            && port == u32::from(self.host.port)
-            && let Ok(stream) = TcpStream::connect((address, self.host.port)).await
+            && let Some(port) = known.into_iter().find(|known| u32::from(*known) == port)
+            && let Ok(stream) = TcpStream::connect((address, port)).await
         {
             reply.accept().await;
             tokio::spawn(relay(channel, stream));

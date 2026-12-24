@@ -35,11 +35,16 @@ fn only_one_path_component_can_cross_between_panes() {
     assert_eq!(Side::Remote.parent("/"), "/");
 }
 
+fn plan(data: &Catalog, id: crate::Id) -> connect::Plan {
+    connect::build(data, id, connect::Use::Files, Default::default()).unwrap()
+}
+
 #[test]
 fn subsystem_keeps_inherited_route_without_a_terminal_or_forwarding() {
-    let plan = connect::plan(&mock::sample(), 0).unwrap();
-    let original = plan.args.clone();
-    let args = plan.into_sftp().unwrap().args;
+    let mut data = mock::sample();
+    data.hosts.get_mut(&0).unwrap().profile.jump = "ops@edge.example".into();
+    let original = connect::plan(&data, 0).unwrap().args;
+    let args = plan(&data, 0).args;
     for flag in ["-i", "-J", "-l", "--"] {
         let pair = original.windows(2).find(|p| p[0] == flag).unwrap();
         assert!(args.windows(2).any(|p| p == pair))
@@ -114,11 +119,7 @@ fn loopback_sftp_transfers_and_recovers() {
             ..Default::default()
         },
     );
-    let mut args = connect::plan(&catalog, id)
-        .unwrap()
-        .into_sftp()
-        .unwrap()
-        .args;
+    let mut args = plan(&catalog, id).args;
     args.splice(
         0..0,
         [

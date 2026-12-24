@@ -55,6 +55,7 @@ impl Shell {
             details = details
                 .child(line("SSH host", plan.connection.name.clone(), c))
                 .child(line("Via", super::route(&plan), c))
+                .children(plan.jump_key().map(|key| line("Jump key", key, c)))
                 .child(line(
                     "Sign in",
                     if plan.saved.is_some() {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::theme::*;
+use crate::{connect::Use, theme::*};
 use omassh_terminal::holder::TunnelState::*;
 
 impl Shell {
@@ -363,7 +363,7 @@ impl Shell {
             "Start"
         };
         let client = self.client();
-        let plan = self.client_plan(rule.host, Some(rule));
+        let plan = self.client_plan(rule.host, Use::Tunnel(rule));
         let problem = self
             .connect_error
             .or(self.resume_warning.filter(|_| self.resume.is_none()))
@@ -391,6 +391,7 @@ impl Shell {
                 format!("{}   ·   {}", rule.kind.label(), rule.route()),
             ));
         if let Ok(plan) = plan {
+            let jump_key = plan.jump_key();
             let dest = plan.connection;
             fields = fields
                 .child(line(
@@ -412,6 +413,7 @@ impl Shell {
             if !dest.jump.is_empty() {
                 fields = fields.child(line("Jump via", dest.jump))
             }
+            fields = fields.children(jump_key.map(|key| line("Jump key", key)));
         }
         if let Ok(path) = client {
             fields = fields.child(line("Client", path.display().to_string()))

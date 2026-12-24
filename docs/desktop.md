@@ -167,10 +167,15 @@ always reads the one in your home folder.
 
 The review uses the effective username, key and jump route from the host
 and its groups. A resolved key path takes precedence. OpenSSH handles
-agent authentication and interactive password prompts. Jump hosts use
-`-J` with their resolved addresses, users and ports. Configure jump
-identities in OpenSSH or your agent. The app starts a separate client
-without agent forwarding, connection sharing or configured port forwards.
+agent authentication and interactive password prompts. The app starts a
+separate client without agent forwarding, connection sharing or configured
+port forwards.
+
+A saved jump host signs in with its own username, port and private key, the
+way it does when you open it. The review shows that key as **Jump key**. For a
+jump host without a saved key, configure one in OpenSSH or load it into your
+agent. Passwords saved for a jump host are not used yet, so type them at the
+prompt.
 
 The terminal supports scrollback, full-screen programs, terminal mouse
 reporting and composed text. Hold Shift to select text in a mouse-aware
@@ -191,9 +196,9 @@ A direct check opens and closes a TCP connection. The elapsed time measures
 the TCP connection after name lookup. An open port says nothing about login
 permissions. For one jump host, Omassh requests a noninteractive `ssh -W`
 forward through the jump and waits for the destination’s SSH greeting.
-This requires a trusted jump host and a working agent or key in OpenSSH
-configuration. The probe uses strict host key checks and disables host key
-updates. It never sends a saved password or signs in to the destination.
+This requires a trusted jump host and its saved key, or a working agent or key
+in OpenSSH configuration. The probe uses strict host key checks and disables
+host key updates. It never sends a saved password or signs in to the destination.
 
 A refused connection is shown separately from **Unknown**. The latter can
 mean a three-second timeout, failed jump login, custom proxy command or
@@ -932,6 +937,8 @@ tests cover selection as runs finish, pending overwrites, stale clicks and
 zoomed pane focus.
 Spaces tests exercise keyboard navigation, moving split tabs, failed saves,
 returning to empty spaces, older layouts and invalid session placements.
+The jump host test logs in through two of them in a row. Each accepts only its
+own key and forwards only to the next one.
 The SSH config tests ask the real client about every name and compare its
 answers. The opt-in one imports a host whose username, port and key are only
 in the config, then logs in to it.
@@ -949,6 +956,7 @@ cargo test --locked -p omassh-app --test tunnels -- --ignored
 cargo test --locked -p omassh-app loopback_sftp -- --ignored
 cargo test --locked -p omassh-app loopback_reports_per_host -- --ignored
 cargo test --locked -p omassh-app an_imported_host -- --ignored
+cargo test --locked -p omassh-app loopback_hops -- --ignored
 ```
 
 The regular suite uses temporary executables for discovery. On macOS or

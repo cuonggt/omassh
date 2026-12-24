@@ -4,22 +4,183 @@ use crate::{
     Cmd, Overlay, Shell,
     catalog::{Catalog, Connection, Id, Kind, Method},
     form::{valid_address, valid_jump},
+    openssh::Client,
     theme::*,
     workspace::Axis,
 };
 use gpui::{prelude::*, *};
 use omassh_terminal::TerminalView;
-use std::{collections::HashSet, ffi::OsString};
+use std::{collections::HashSet, ffi::OsString, path::Path};
 
-use omassh_core::vault::{self, Reference, Secret};
+use omassh_core::{
+    tunnel::Tunnel,
+    vault::{self, Reference, Secret},
+};
 use omassh_terminal::askpass::Password;
+
+/// What a connection is for. Only a terminal has somebody there to answer.
+#[derive(Clone, Copy)]
+pub(super) enum Use<'a> {
+    Terminal,
+    Tunnel(&'a Tunnel),
+    Files,
+    Script,
+}
+
+/// The client that a plan is for, and the config that tests keep it to.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ssh<'a> {
+    pub client: Option<&'a Client>,
+    pub config: Option<&'a Path>,
+}
 
 pub(super) struct Plan {
     pub saved: Option<Reference>,
     pub connection: Connection,
     pub auth: String,
     needs_password: bool,
+    /// In the order that ssh meets them.
+    pub hops: Vec<Hop>,
     pub args: Vec<OsString>,
+}
+
+/// A jump host. `-J` takes where it is and has no place for its key.
+pub(super) struct Hop {
+    pub dest: String,
+    pub key: String,
+    /// What an ssh of its own needs to log in there.
+    pub login: Vec<String>,
+}
+
+impl Hop {
+    pub fn new(dest: String, key: String) -> Result<Self, &'static str> {
+        let mut login = if key.is_empty() {
+            vec![]
+        } else {
+            identity(&key)?.to_vec()
+        };
+        login.extend(jump_args(&dest).ok_or("Check the jump destination.")?);
+        Ok(Self { dest, key, login })
+    }
+}
+
+fn identity(key: &str) -> Result<[String; 4], &'static str> {
+    if key.contains(char::is_control) || key.contains("PRIVATE KEY-----") || key.starts_with('-') {
+        return Err("Choose a private key file by its path.");
+    }
+    Ok(["-o", "IdentitiesOnly=yes", "-i", key].map(Into::into))
+}
+
+// ssh -G may bracket any host with an explicit port, including IPv4 and aliases.
+pub(super) fn jump_args(jump: &str) -> Option<Vec<String>> {
+    let mut args = vec![];
+    let address = if let Some((user, address)) = jump.split_once('@') {
+        if user.is_empty() || !valid_login(user) {
+            return None;
+        }
+        args.extend(["-l".into(), user.into()]);
+        address
+    } else {
+        jump
+    };
+    let host = if valid_address(address) {
+        address
+    } else {
+        let (host, port) = address.rsplit_once(':')?;
+        if port.parse::<u16>().ok()? == 0 {
+            return None;
+        }
+        args.extend(["-p".into(), port.into()]);
+        host
+    };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .unwrap_or(host);
+    if !valid_address(host) {
+        return None;
+    }
+    args.extend(["--".into(), host.into()]);
+    Some(args)
+}
+
+/// What gets ssh past `hops`.
+///
+/// `-J` tells a hop its user and port and drops the rest. Where one has a key
+/// of its own, this writes the command that `-J` stands for, with the key in
+/// it. The ssh in there gets past the hops before it in the same way.
+fn reach(hops: &[Hop], ssh: Ssh, asks: bool) -> Vec<String> {
+    let Some((last, before)) = hops.split_last() else {
+        return vec![];
+    };
+    if hops.iter().all(|hop| hop.key.is_empty()) {
+        return vec!["-J".into(), destinations(hops)];
+    }
+    let mut inner = vec![];
+    if let Some(config) = ssh.config {
+        inner.extend(["-F".into(), config.to_string_lossy().into_owned()]);
+    }
+    // Nobody could answer it, and ssh would wait in whatever terminal the app
+    // was started from.
+    if !asks {
+        inner.extend(["-o".into(), "BatchMode=yes".into()]);
+    }
+    inner.extend(reach(before, ssh, asks));
+    inner.extend_from_slice(&last.login);
+    let quote = if ssh.client.is_some_and(Client::microsoft) {
+        windows_quote
+    } else {
+        shell_quote
+    };
+    // ssh fills in where it is going, also inside the commands for the hops
+    // before. Those are about another host, so there the percent is doubled.
+    let literal = |arg: &str| quote(&arg.replace('%', "%%"));
+    let program = ssh
+        .client
+        .map_or("ssh".into(), |c| c.executable.to_string_lossy());
+    let mut command = vec![literal(&program), "-W".into(), quote("[%h]:%p")];
+    command.extend(inner.iter().map(|arg| literal(arg)));
+    vec!["-o".into(), format!("ProxyCommand={}", command.join(" "))]
+}
+
+fn destinations(hops: &[Hop]) -> String {
+    let names: Vec<_> = hops.iter().map(|hop| hop.dest.as_str()).collect();
+    names.join(",")
+}
+
+/// For the login shell, which ssh hands a `ProxyCommand` to. Zsh for one
+/// refuses to run anything when a bracket in it matches no file.
+fn shell_quote(arg: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@%_+=:,./-".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        return arg.into();
+    }
+    format!("'{}'", arg.replace('\'', r#"'"'"'"#))
+}
+
+/// For the ssh that comes with Windows. It makes a command line of the string
+/// itself, and quotes meant for a shell would end up in the arguments.
+fn windows_quote(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.into();
+    }
+    let mut quoted = String::from('"');
+    let mut slashes = 0;
+    for c in arg.chars() {
+        // Backslashes only mean something in front of a quote.
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                quoted.push_str(&"\\".repeat(slashes + 1));
+                slashes = 0;
+            }
+            _ => slashes = 0,
+        }
+        quoted.push(c);
+    }
+    quoted.push_str(&"\\".repeat(slashes));
+    quoted.push('"');
+    quoted
 }
 
 pub(super) fn valid_login(user: &str) -> bool {
@@ -29,7 +190,7 @@ pub(super) fn valid_login(user: &str) -> bool {
             .all(|c| c.is_alphanumeric() || "_.-+".contains(c))
 }
 
-fn route(data: &Catalog, mut name: String) -> Result<String, &'static str> {
+fn route(data: &Catalog, mut name: String) -> Result<Vec<Hop>, &'static str> {
     let mut hops = Vec::new();
     let mut seen = HashSet::new();
     while !name.is_empty() {
@@ -52,36 +213,33 @@ fn route(data: &Catalog, mut name: String) -> Result<String, &'static str> {
             if !fields.user.text.is_empty() {
                 dest = format!("{}@{dest}", fields.user.text);
             }
-            hops.push(dest);
+            hops.push(Hop::new(dest, fields.key.text)?);
             name = fields.jump.text;
         } else {
             if !valid_jump(&name) || name.split_once('@').is_some_and(|(u, _)| !valid_login(u)) {
                 return Err("Check the jump destination.");
             }
-            hops.push(name);
+            hops.push(Hop::new(name, String::new())?);
             break;
         }
     }
     hops.reverse();
-    Ok(hops.join(","))
+    Ok(hops)
 }
 
+/// Enough to review. What gets launched comes from `Shell::client_plan`.
 pub(super) fn plan(data: &Catalog, id: Id) -> Result<Plan, &'static str> {
-    build(data, id, None)
+    build(data, id, Use::Terminal, Ssh::default())
 }
 
-fn build(
-    data: &Catalog,
-    id: Id,
-    tunnel: Option<&omassh_core::tunnel::Tunnel>,
-) -> Result<Plan, &'static str> {
+pub(super) fn build(data: &Catalog, id: Id, purpose: Use, ssh: Ssh) -> Result<Plan, &'static str> {
     let h = data.hosts.get(&id).ok_or("Choose an existing host.")?;
     let fields = data.resolve(&h.profile);
     let user = fields.user.text;
     if !valid_address(&h.addr) || !valid_login(&user) || h.port == Some(0) {
         return Err("Check the address, port and SSH username in the host editor.");
     }
-    let jump = route(data, fields.jump.text)?;
+    let hops = route(data, fields.jump.text)?;
     // A new interactive session must not reuse an existing control master
     // or start configured forwards or a remote command behind the preview.
     let mut args: Vec<OsString> = [
@@ -101,7 +259,7 @@ fn build(
     .into_iter()
     .map(Into::into)
     .collect();
-    if let Some(rule) = tunnel {
+    if let Use::Tunnel(rule) = purpose {
         let spec = rule.spec().ok_or("Check the tunnel addresses and ports.")?;
         args.extend(
             ["-T", "-N", "-v", rule.kind.flag(), &spec]
@@ -132,22 +290,11 @@ fn build(
     if let Some(port) = h.port {
         args.extend(["-p".into(), port.to_string().into()]);
     }
-    if !jump.is_empty() {
-        args.extend(["-J".into(), jump.clone().into()]);
-    }
+    let route = reach(&hops, ssh, matches!(purpose, Use::Terminal));
+    args.extend(route.into_iter().map(OsString::from));
     let key = fields.key.text;
     let auth = if !key.is_empty() {
-        if key.contains(char::is_control)
-            || key.contains("PRIVATE KEY-----")
-            || key.starts_with('-')
-        {
-            return Err("Choose a private key file by its path.");
-        }
-        args.extend(
-            ["-o", "IdentitiesOnly=yes", "-i", &key]
-                .into_iter()
-                .map(OsString::from),
-        );
+        args.extend(identity(&key)?.map(OsString::from));
         format!("Key  ·  {key}")
     } else {
         match fields.method {
@@ -182,9 +329,12 @@ fn build(
     };
     let address = h.addr.trim_start_matches('[').trim_end_matches(']');
     args.extend(["--".into(), address.into()]);
+    if let Some(config) = ssh.config {
+        args.splice(0..0, ["-F".into(), config.into()]);
+    }
     let mut connection = data.connect(id);
     connection.user = user;
-    connection.jump = jump;
+    connection.jump = destinations(&hops);
     let saved = if key.is_empty()
         && connection.jump.is_empty()
         && fields.method == Some(Method::Password)
@@ -198,10 +348,14 @@ fn build(
         args,
         connection,
         auth,
+        hops,
         needs_password: fields.method == Some(Method::Password) && key.is_empty(),
     };
-    if tunnel.is_some() {
-        result.unattended()?;
+    match purpose {
+        Use::Terminal => (),
+        Use::Tunnel(_) => result.unattended()?,
+        Use::Files => result.sftp()?,
+        Use::Script => result.script()?,
     }
     Ok(result)
 }
@@ -237,19 +391,32 @@ impl Plan {
         Ok(())
     }
 
-    pub fn into_sftp(mut self) -> Result<Self, &'static str> {
+    fn sftp(&mut self) -> Result<(), &'static str> {
         self.background()?;
         self.args.insert(0, "-s".into());
         self.args.push("sftp".into());
-        Ok(self)
+        Ok(())
     }
 
-    pub fn into_script(mut self) -> Result<Self, &'static str> {
+    fn script(&mut self) -> Result<(), &'static str> {
         self.background()?;
         // Script bytes go through stdin, never process arguments.
         self.args.splice(0..0, ["-o".into(), "StdinNull=no".into()]);
         self.args.extend(["sh".into(), "-s".into()]);
-        Ok(self)
+        Ok(())
+    }
+
+    /// The saved keys of jump hosts, for a review to show.
+    pub fn jump_key(&self) -> Option<String> {
+        let keyed: Vec<_> = self.hops.iter().filter(|h| !h.key.is_empty()).collect();
+        match keyed[..] {
+            [] => None,
+            [hop] if self.hops.len() == 1 => Some(hop.key.clone()),
+            _ => {
+                let each = keyed.iter().map(|h| format!("{} for {}", h.key, h.dest));
+                Some(each.collect::<Vec<_>>().join(", "))
+            }
+        }
     }
 
     fn background(&mut self) -> Result<(), &'static str> {
@@ -328,13 +495,16 @@ impl Shell {
             })
     }
 
-    pub fn client(&self) -> Result<&std::path::Path, &'static str> {
+    pub fn client(&self) -> Result<&Path, &'static str> {
+        self.openssh().map(|c| c.executable.as_path())
+    }
+
+    fn openssh(&self) -> Result<&Client, &'static str> {
         self.ssh
             .as_ref()
             .ok_or("Checking OpenSSH…")?
             .client
             .as_ref()
-            .map(|c| c.executable.as_path())
             .map_err(|_| "Open SSH diagnostics and check the client installation.")
     }
 
@@ -375,25 +545,19 @@ impl Shell {
     }
 
     pub fn launch_plan(&self, host: Id) -> Result<Plan, &'static str> {
-        self.client_plan(host, None)
+        self.client_plan(host, Use::Terminal)
     }
 
-    pub fn client_plan(
-        &self,
-        host: Id,
-        tunnel: Option<&omassh_core::tunnel::Tunnel>,
-    ) -> Result<Plan, &'static str> {
-        let plan = build(&self.ws.catalog, host, tunnel)?;
-        // All network tests use an isolated config with a pinned loopback key.
-        #[cfg(test)]
-        let plan = {
-            let mut plan = plan;
-            let config = self.test_config.as_ref().ok_or("Missing test config.")?;
-            plan.args
-                .splice(0..0, [OsString::from("-F"), config.as_os_str().to_owned()]);
-            plan
+    pub fn client_plan(&self, host: Id, purpose: Use) -> Result<Plan, &'static str> {
+        let ssh = Ssh {
+            client: self.openssh().ok(),
+            #[cfg(not(test))]
+            config: None,
+            // All network tests use an isolated config with a pinned loopback key.
+            #[cfg(test)]
+            config: Some(self.test_config.as_ref().ok_or("Missing test config.")?),
         };
-        Ok(plan)
+        build(&self.ws.catalog, host, purpose, ssh)
     }
 
     pub fn connect(
@@ -500,6 +664,8 @@ impl Shell {
         let mut body = col().px(px(20.)).py(px(14.)).gap(px(10.));
         let valid = details.is_ok() && client.is_ok();
         if let Ok(plan) = details {
+            let jump_key = plan.jump_key();
+            let others = plan.hops.iter().any(|hop| hop.key.is_empty());
             let h = plan.connection;
             let dest = if h.user.is_empty() {
                 h.addr
@@ -510,11 +676,22 @@ impl Shell {
                 .child(field("Destination", dest))
                 .child(field("Sign in with", plan.auth));
             if !h.jump.is_empty() {
-                body = body.child(field("Jump via", h.jump)).child(
+                body = body.child(field("Jump via", h.jump));
+            }
+            let note = if jump_key.is_none() {
+                "OpenSSH config and your agent supply jump host identities."
+            } else {
+                "OpenSSH config and your agent supply the other jump host identities."
+            };
+            if let Some(key) = jump_key {
+                body = body.child(field("Jump key", key));
+            }
+            if others {
+                body = body.child(
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(c.muted))
-                        .child("OpenSSH config and your agent supply jump host identities."),
+                        .child(note),
                 );
             }
         }
@@ -702,8 +879,12 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::plan;
-    use crate::{catalog::Profile, mock};
+    use super::{Ssh, Use, build, plan, shell_quote, windows_quote};
+    use crate::{
+        catalog::{Catalog, Profile},
+        mock,
+        openssh::{Client, Source},
+    };
     use std::ffi::OsString;
     fn option<'a>(args: &'a [OsString], flag: &str) -> Option<&'a str> {
         args.windows(2)
@@ -723,7 +904,7 @@ mod tests {
             dest: "app".into(),
             dest_port: 80,
         };
-        let p = super::build(&db, 0, Some(&rule)).unwrap();
+        let p = build(&db, 0, Use::Tunnel(&rule), Ssh::default()).unwrap();
         let interactive = plan(&db, 0).unwrap();
         for flag in ["-l", "-i", "-J", "-p", "--"] {
             assert_eq!(option(&p.args, flag), option(&interactive.args, flag))
@@ -754,15 +935,241 @@ mod tests {
         );
     }
 
+    // A running tunnel is marked as changed when these differ from what it was
+    // started with, and an update must not do that to every one of them.
     #[test]
-    fn a_jump_uses_the_saved_address_and_its_own_username_and_port() {
+    fn an_update_leaves_the_arguments_of_running_tunnels_as_they_were() {
+        use omassh_core::tunnel::{Forward, Tunnel};
         let mut db = mock::sample();
-        db.hosts.get_mut(&3).unwrap().port = Some(2222);
-        let args = plan(&db, 0).unwrap().args;
-        assert_eq!(option(&args, "-J"), Some("ops@10.1.3.17:2222"));
-        assert_eq!(option(&args, "-l"), Some("deploy"));
-        assert_eq!(option(&args, "-i"), Some("~/.ssh/prod_ed25519"));
-        assert_eq!(option(&args, "--"), Some("10.0.1.11"));
+        let rule = Tunnel {
+            host: 0,
+            kind: Forward::Local,
+            listen: "127.0.0.1".into(),
+            listen_port: 8080,
+            dest: "app".into(),
+            dest_port: 80,
+        };
+        db.hosts.get_mut(&0).unwrap().profile.jump = "ops@edge.example:2222".into();
+        let plan = build(&db, 0, Use::Tunnel(&rule), Ssh::default());
+        let args = plan.unwrap().args;
+        let expected = "-o BatchMode=yes -o ControlPath=none -o ControlMaster=no \
+            -o ForwardAgent=no -o PermitLocalCommand=no -o RemoteCommand=none \
+            -o ConnectTimeout=15 -T -N -v -L 127.0.0.1:8080:app:80 \
+            -o ClearAllForwardings=no -o ExitOnForwardFailure=yes \
+            -o ForkAfterAuthentication=no -o ServerAliveInterval=15 \
+            -o ServerAliveCountMax=3 -o GatewayPorts=no -o ForwardX11=no \
+            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o AddKeysToAgent=no \
+            -l deploy -J ops@edge.example:2222 -o IdentitiesOnly=yes \
+            -i ~/.ssh/prod_ed25519 -- 10.0.1.11";
+        assert_eq!(args, expected.split_whitespace().collect::<Vec<_>>());
+    }
+
+    fn proxy(plan: &super::Plan) -> Option<&str> {
+        let mut args = plan.args.iter().filter_map(|arg| arg.to_str());
+        args.find(|arg| arg.starts_with("ProxyCommand="))
+    }
+
+    #[test]
+    fn a_jump_host_logs_in_with_its_own_username_port_and_saved_key() {
+        let mut db = mock::sample();
+        let edge = db.hosts.get_mut(&3).unwrap();
+        edge.port = Some(2222);
+        edge.profile.key = "~/keys/edge".into();
+        let keyed = plan(&db, 0).unwrap();
+        assert_eq!(
+            proxy(&keyed),
+            Some(
+                "ProxyCommand=ssh -W '[%h]:%p' -o IdentitiesOnly=yes \
+                 -i '~/keys/edge' -l ops -p 2222 -- 10.1.3.17"
+            )
+        );
+        assert_eq!(keyed.jump_key().as_deref(), Some("~/keys/edge"));
+        assert_eq!(option(&keyed.args, "-J"), None);
+        assert_eq!(option(&keyed.args, "-l"), Some("deploy"));
+        assert_eq!(option(&keyed.args, "-i"), Some("~/.ssh/prod_ed25519"));
+        assert_eq!(option(&keyed.args, "--"), Some("10.0.1.11"));
+
+        // OpenSSH starts the same command by itself where there is no key.
+        db.hosts.get_mut(&3).unwrap().profile = Profile {
+            user: "ops".into(),
+            ..Default::default()
+        };
+        let plain = plan(&db, 0).unwrap();
+        assert_eq!(option(&plain.args, "-J"), Some("ops@10.1.3.17:2222"));
+        assert!(proxy(&plain).is_none() && plain.jump_key().is_none());
+        assert_eq!(plain.connection.jump, keyed.connection.jump);
+    }
+
+    #[test]
+    fn each_hop_is_asked_for_the_next_one_and_only_a_terminal_lets_it_ask_back() {
+        let mut db = mock::sample();
+        let edge = db.hosts.get_mut(&3).unwrap();
+        edge.profile.key = "/k/inner".into();
+        edge.profile.jump = "studio".into();
+        let studio = db.hosts.get_mut(&8).unwrap();
+        studio.profile = Profile {
+            user: "ann".into(),
+            key: "/k/it's 100%".into(),
+            ..Default::default()
+        };
+        let chain = |purpose| build(&db, 0, purpose, Ssh::default()).unwrap();
+        // The innermost ssh is the third to read its part. By then each layer
+        // of quotes is gone, and each doubled percent is a single one.
+        let expected = r#"ProxyCommand=ssh -W '[%h]:%p' -o 'ProxyCommand=ssh -W '"'"'[%%h]:%%p'"'"' -o IdentitiesOnly=yes -i '"'"'/k/it'"'"'"'"'"'"'"'"'s 100%%%%'"'"' -l ann -- 192.0.2.56' -o IdentitiesOnly=yes -i /k/inner -l ops -- 10.1.3.17"#;
+        let terminal = chain(Use::Terminal);
+        assert_eq!(proxy(&terminal), Some(expected));
+        assert_eq!(terminal.connection.jump, "ann@192.0.2.56,ops@10.1.3.17");
+        assert_eq!(
+            terminal.jump_key().unwrap(),
+            "/k/it's 100% for ann@192.0.2.56, /k/inner for ops@10.1.3.17"
+        );
+        for unattended in [Use::Files, Use::Script] {
+            let plan = chain(unattended);
+            let command = proxy(&plan).unwrap();
+            assert_eq!(command.matches("-o BatchMode=yes").count(), 2);
+            assert_eq!(command.replace("-o BatchMode=yes ", ""), expected);
+        }
+    }
+
+    #[test]
+    fn each_client_gets_the_quotes_that_it_takes_off_again() {
+        let reach = |version: &str, executable: &str| {
+            let client = Client {
+                executable: executable.into(),
+                version: version.into(),
+                source: Source::Path,
+            };
+            let ssh = Ssh {
+                client: Some(&client),
+                config: None,
+            };
+            let plan = build(&mock::sample(), 0, Use::Terminal, ssh).unwrap();
+            proxy(&plan)
+                .unwrap()
+                .split(" -o ")
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        // A Windows machine can have both, so the system does not tell.
+        assert_eq!(
+            reach(
+                "OpenSSH_for_Windows_9.5p2",
+                r"C:\Windows\System32\OpenSSH\ssh.exe"
+            ),
+            r"ProxyCommand=C:\Windows\System32\OpenSSH\ssh.exe -W [%h]:%p"
+        );
+        assert_eq!(
+            reach("OpenSSH_10.6p2", r"C:\Program Files\Git\usr\bin\ssh.exe"),
+            r"ProxyCommand='C:\Program Files\Git\usr\bin\ssh.exe' -W '[%h]:%p'"
+        );
+        for (arg, quoted) in [
+            (r"C:\Program Files\ssh.exe", r#""C:\Program Files\ssh.exe""#),
+            (r"C:\some dir\", r#""C:\some dir\\""#),
+            (r#"say "hi""#, r#""say \"hi\"""#),
+            (r#"a \"b"#, r#""a \\\"b""#),
+            ("", r#""""#),
+        ] {
+            assert_eq!(windows_quote(arg), quoted);
+        }
+        for (arg, quoted) in [
+            ("/usr/bin/ssh", "/usr/bin/ssh"),
+            ("$(date)", "'$(date)'"),
+            ("it's", r#"'it'"'"'s'"#),
+            ("", "''"),
+        ] {
+            assert_eq!(shell_quote(arg), quoted);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OpenSSH and private loopback sockets"]
+    fn loopback_hops_each_sign_in_with_their_own_saved_key() {
+        use crate::{catalog::Host, openssh, probe};
+        use omassh_loopback::{Login, Server, scratch};
+        use std::{
+            fs,
+            io::Write,
+            process::{Command, Stdio},
+        };
+        // Only right with every quote in place.
+        const KEY: &str = "it's my key";
+        let dir = scratch();
+        let start = |name: &str| {
+            let home = dir.path().join(name);
+            fs::create_dir(&home).unwrap();
+            let server = Server::start(&home, Login::Key);
+            fs::rename(home.join("test-key"), home.join(KEY)).unwrap();
+            (home, server)
+        };
+        let servers = ["outer", "inner", "target"].map(start);
+        let [outer, inner, target] = &servers;
+        outer.1.lead_to(&inner.1);
+        inner.1.lead_to(&target.1);
+        let known = |home: &std::path::Path| fs::read_to_string(home.join("known_hosts")).unwrap();
+        let known = servers.each_ref().map(|(home, _)| known(home)).concat();
+        fs::write(outer.0.join("known_hosts"), known).unwrap();
+
+        let mut db = Catalog::default();
+        for (name, user, (home, server), jump) in [
+            ("outer", "tester", outer, ""),
+            ("inner", "worker", inner, "outer"),
+            ("target", "slow", target, "inner"),
+        ] {
+            let id = db.allocate();
+            let host = Host {
+                name: name.into(),
+                addr: "127.0.0.1".into(),
+                port: Some(server.port),
+                profile: Profile {
+                    user: user.into(),
+                    key: home.join(KEY).to_str().unwrap().into(),
+                    jump: jump.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            db.put_host(id, host);
+        }
+        let client = openssh::isolated_report().client.unwrap();
+        let config = outer.0.join("ssh_config");
+        let ssh = Ssh {
+            client: Some(&client),
+            config: Some(&config),
+        };
+        let login = |db: &Catalog, id| {
+            let mut child = Command::new(&client.executable)
+                .args(build(db, id, Use::Script, ssh).unwrap().args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // The client may be gone already if it could not log in.
+            let mut stdin = child.stdin.take().unwrap();
+            let _ = stdin.write_all(b"echo \"$USER at $HOME\"\n");
+            drop(stdin);
+            let done = child.wait_with_output().unwrap();
+            let text = |bytes| String::from_utf8_lossy(bytes).trim_end().to_owned();
+            (done.status.code(), text(&done.stdout), text(&done.stderr))
+        };
+        let (code, output, error) = login(&db, 2);
+        assert!(
+            code == Some(0) && output.starts_with("slow at ") && output.ends_with("target"),
+            "{code:?} {output} {error}"
+        );
+        let check = |id| {
+            let plan = build(&db, id, Use::Terminal, ssh).unwrap();
+            futures_lite::future::block_on(probe::check(&client.executable, &plan.args, &plan.hops))
+        };
+        assert_eq!(check(1), probe::Status::ViaJump);
+        assert_eq!(check(2), probe::Status::Unknown("Route unavailable"));
+
+        // Nobody else's key will do, and nothing else is tried.
+        let wrong = db.hosts[&2].profile.key.clone();
+        db.hosts.get_mut(&0).unwrap().profile.key = wrong;
+        let (code, output, _) = login(&db, 2);
+        assert_eq!((code, output.as_str()), (Some(255), ""));
     }
 
     #[test]

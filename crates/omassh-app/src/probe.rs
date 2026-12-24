@@ -2,7 +2,10 @@
 //! choosing the network path. A proxy failure must never trigger local DNS
 //! or a local TCP connection to the destination.
 use super::*;
-use crate::theme::*;
+use crate::{
+    connect::{Hop, jump_args},
+    theme::*,
+};
 use async_io::{Async, Timer};
 use futures_lite::{future, io::AsyncReadExt};
 use std::{
@@ -98,45 +101,9 @@ async fn direct(target: Target) -> Status {
     status
 }
 
-// ssh -G may bracket any host with an explicit port, including IPv4 and aliases.
-fn jump_args(jump: &str) -> Option<Vec<OsString>> {
-    let mut args = vec![];
-    let address = if let Some((user, address)) = jump.split_once('@') {
-        if user.is_empty() || !connect::valid_login(user) {
-            return None;
-        }
-        args.extend(["-l".into(), user.into()]);
-        address
-    } else {
-        jump
-    };
-    let host = if form::valid_address(address) {
-        address
-    } else {
-        let (host, port) = address.rsplit_once(':')?;
-        if port.parse::<u16>().ok()? == 0 {
-            return None;
-        }
-        args.extend(["-p".into(), port.into()]);
-        host
-    };
-    let host = host
-        .strip_prefix('[')
-        .and_then(|v| v.strip_suffix(']'))
-        .unwrap_or(host);
-    if !form::valid_address(host) {
-        return None;
-    }
-    args.extend(["--".into(), host.into()]);
-    Some(args)
-}
-
-async fn via_jump(client: &Path, config: &[OsString], target: &Target, jump: &str) -> Status {
+async fn via_jump(client: &Path, config: &[OsString], target: &Target, hop: &[String]) -> Status {
     // A nested ProxyJump would spawn another SSH without these noninteractive
     // options. Leave chains and custom proxies unknown.
-    let Some(hop) = jump_args(jump) else {
-        return ROUTE;
-    };
     let mut args = config.to_vec();
     for opt in [
         "BatchMode=yes",
@@ -156,7 +123,7 @@ async fn via_jump(client: &Path, config: &[OsString], target: &Target, jump: &st
     ] {
         args.extend(["-o".into(), opt.into()]);
     }
-    args.extend(hop);
+    args.extend(hop.iter().map(OsString::from));
     if !resolve(client, &args)
         .await
         .is_some_and(|t| t.jump.is_none())
@@ -202,23 +169,34 @@ async fn via_jump(client: &Path, config: &[OsString], target: &Target, jump: &st
     }
 }
 
-async fn check(client: &Path, args: &[OsString], expected_jump: bool) -> Status {
+pub(super) async fn check(client: &Path, args: &[OsString], hops: &[Hop]) -> Status {
+    let config = if args.first().is_some_and(|arg| arg == "-F") {
+        &args[..2]
+    } else {
+        &[]
+    };
     future::or(
         async {
-            let Some(target) = resolve(client, args).await else {
+            // A hop with a saved key is in a command of ours, where nothing
+            // could be read back from it. Ask only where the host itself is.
+            let keyed = hops.iter().any(|hop| !hop.key.is_empty());
+            let mut args = args.to_vec();
+            if keyed {
+                let direct = ["-o".into(), "ProxyCommand=none".into()];
+                args.splice(config.len()..config.len(), direct);
+            }
+            let Some(target) = resolve(client, &args).await else {
                 return ROUTE;
             };
-            if let Some(jump) = &target.jump {
-                let config = if args.first().is_some_and(|arg| arg == "-F") {
-                    &args[..2]
-                } else {
-                    &[]
-                };
-                via_jump(client, config, &target, jump).await
-            } else if expected_jump {
-                ROUTE
-            } else {
-                direct(target).await
+            let hop = match (hops, &target.jump) {
+                ([hop], _) if keyed => Some(hop.login.clone()),
+                (_, Some(jump)) => jump_args(jump),
+                ([], None) => return direct(target).await,
+                _ => None,
+            };
+            match hop {
+                Some(hop) => via_jump(client, config, &target, &hop).await,
+                None => ROUTE,
             }
         },
         async {
@@ -242,9 +220,8 @@ impl Shell {
         };
         let client = client.to_owned();
         self.reachability = None;
-        let check = cx.background_spawn(async move {
-            check(&client, &plan.args, !plan.connection.jump.is_empty()).await
-        });
+        let check =
+            cx.background_spawn(async move { check(&client, &plan.args, &plan.hops).await });
         self.checking = Some(cx.spawn(async move |this, cx| {
             let status = check.await;
             let _ = this.update(cx, |s, cx| {
@@ -297,7 +274,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{jump_args, parse_config};
+    use super::{Hop, jump_args, parse_config};
 
     #[test]
     fn a_proxy_or_invalid_route_never_becomes_a_direct_target() {
@@ -351,7 +328,7 @@ mod tests {
             let result = futures_lite::future::block_on(super::check(
                 std::path::Path::new(omassh_loopback::CLIENT),
                 &args,
-                true,
+                &[Hop::new("edge".into(), String::new()).unwrap()],
             ));
             assert_eq!(result, super::ROUTE);
             assert_eq!(

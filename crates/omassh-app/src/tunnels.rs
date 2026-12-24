@@ -1,7 +1,7 @@
 //! Store the capability before launching. Only a reviewed start may launch
 //! OpenSSH. Startup reads the holder's actual state and never starts a rule.
 use super::*;
-use crate::connect::Plan;
+use crate::connect::{Plan, Use};
 use TunnelState::*;
 use futures_lite::{future, io::AsyncReadExt};
 use omassh_core::vault;
@@ -155,7 +155,7 @@ impl Shell {
         held.host != t.host
             || held.config != self.tunnels.config
             || self
-                .client_plan(t.host, Some(t))
+                .client_plan(t.host, Use::Tunnel(t))
                 .map_or(true, |plan| signature(client, &plan) != held.signature)
     }
 
@@ -283,7 +283,7 @@ impl Shell {
                 return;
             }
             let t = &self.ws.catalog.tunnels[&id];
-            let plan = self.client_plan(t.host, Some(t));
+            let plan = self.client_plan(t.host, Use::Tunnel(t));
             match (self.client(), plan, crate::program()) {
                 (Ok(client), Ok(plan), Ok(executable)) => {
                     let addr = self.ws.catalog.hosts[&t.host].addr.trim_matches(['[', ']']);
@@ -424,7 +424,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{Endpoint, Failure, Held, TunnelState, check_config, signature};
+    use super::{Endpoint, Failure, Held, TunnelState, Use, check_config, signature};
     use crate::{Shell, Workspace, mock, openssh, resume::WorkspaceFile};
     use omassh_core::tunnel::{Forward, Tunnel};
 
@@ -461,7 +461,7 @@ mod tests {
                     dest: "db.internal".into(),
                     dest_port: 80,
                 };
-                let plan = s.client_plan(0, Some(&rule)).unwrap();
+                let plan = s.client_plan(0, Use::Tunnel(&rule)).unwrap();
                 s.ws.catalog.tunnels.insert(id, rule);
                 let mut file = WorkspaceFile::open(dir.path(), &mut s.ws).unwrap();
                 let endpoint = Endpoint::create();

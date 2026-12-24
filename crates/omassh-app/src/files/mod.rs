@@ -6,7 +6,10 @@ mod transfer;
 mod view;
 mod worker;
 
-use crate::{Cmd, Id, Overlay, Shell, connect::Plan};
+use crate::{
+    Cmd, Id, Overlay, Shell,
+    connect::{Plan, Use},
+};
 pub use fs::Side;
 use fs::{Entry, Kind, Listing};
 use gpui::{Context, ScrollHandle, ScrollStrategy, Task, UniformListScrollHandle};
@@ -416,7 +419,7 @@ impl Shell {
     }
 
     fn file_plan(&self, host: Id) -> Result<(Launch, Plan), &'static str> {
-        let plan = self.launch_plan(host)?.into_sftp()?;
+        let plan = self.client_plan(host, Use::Files)?;
         let launch = self.unattended_launch(host, &plan)?;
         Ok((launch, plan))
     }

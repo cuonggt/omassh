@@ -4,6 +4,10 @@ use crate::{
     connect, openssh,
 };
 
+fn plan(data: &Catalog, id: Id) -> connect::Plan {
+    connect::build(data, id, Use::Script, Default::default()).unwrap()
+}
+
 #[test]
 fn script_login_is_noninteractive_and_never_carries_the_body_in_argv() {
     let mut catalog = Catalog::default();
@@ -17,11 +21,7 @@ fn script_login_is_noninteractive_and_never_carries_the_body_in_argv() {
             ..Default::default()
         },
     );
-    let args = connect::plan(&catalog, id)
-        .unwrap()
-        .into_script()
-        .unwrap()
-        .args;
+    let args = plan(&catalog, id).args;
     assert_eq!(args[args.len() - 4..], ["--", "127.0.0.1", "sh", "-s"]);
     for option in [
         "-T",
@@ -185,11 +185,7 @@ fn loopback_reports_per_host_exit_limits_and_cancels_the_queue() {
                 ..Default::default()
             },
         );
-        let mut args = connect::plan(&catalog, id)
-            .unwrap()
-            .into_script()
-            .unwrap()
-            .args;
+        let mut args = plan(&catalog, id).args;
         args.splice(0..0, ["-F".into(), dir.join("ssh_config").into_os_string()]);
         Launch {
             client: CLIENT.into(),
