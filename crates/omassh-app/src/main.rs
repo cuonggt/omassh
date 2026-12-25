@@ -28,6 +28,7 @@ mod theme;
 mod tunnel_ui;
 mod tunnels;
 mod ui;
+mod updates;
 mod workspace;
 use catalog::Kind;
 use editor::FormAction;
@@ -110,6 +111,8 @@ enum Cmd {
     Theme,
     Addresses,
     OptionKey,
+    UpdateCheck,
+    Downloads,
     Size(i8),
     Reset,
     Clear,
@@ -160,6 +163,12 @@ struct Shell {
     preferences: preferences::Preferences,
     ssh: Option<openssh::Report>,
     ssh_task: Option<Task<()>>,
+    /// A release newer than this one, once Omassh has looked and found a
+    /// download this system can actually use.
+    newer_version: Option<String>,
+    update_task: Option<Task<()>>,
+    /// Once per run at most, whatever the answer was.
+    looked_for_update: bool,
     path: Option<PathBuf>,
     warning: Option<String>,
     focus: FocusHandle,
@@ -222,6 +231,9 @@ impl Shell {
             connect_error: None,
             ssh: None,
             ssh_task: None,
+            newer_version: None,
+            update_task: None,
+            looked_for_update: false,
             prefs,
             preferences: Default::default(),
             path,
@@ -578,6 +590,11 @@ impl Shell {
             }
             Addresses => self.prefs.show_addresses = !self.prefs.show_addresses,
             OptionKey => self.prefs.option_as_alt = !self.prefs.option_as_alt,
+            UpdateCheck => {
+                self.prefs.check_for_updates = !self.prefs.check_for_updates;
+                self.newer_version = None;
+            }
+            Downloads => cx.open_url("https://github.com/cuonggt/omassh/releases/latest"),
             Size(n) => self.prefs.font = self.prefs.font.saturating_add_signed(n).clamp(11, 22),
             Reset => self.prefs = Settings::default(),
             Clear => {
@@ -589,7 +606,7 @@ impl Shell {
         if settings
             && matches!(
                 cmd,
-                Theme | Addresses | OptionKey | Size(_) | Reset | Sidebar
+                Theme | Addresses | OptionKey | UpdateCheck | Size(_) | Reset | Sidebar
             )
         {
             self.overlay = Some(Overlay::Settings);

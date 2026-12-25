@@ -127,6 +127,12 @@ impl Shell {
                 Cmd::OptionKey,
                 Icon::Term,
             ),
+            (
+                "Tell me about new versions",
+                self.prefs.check_for_updates,
+                Cmd::UpdateCheck,
+                Icon::Server,
+            ),
         ] {
             if cmd == Cmd::OptionKey && !cfg!(target_os = "macos") {
                 continue;

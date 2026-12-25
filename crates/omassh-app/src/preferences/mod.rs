@@ -148,6 +148,9 @@ impl Shell {
         {
             self.configure_terminals(cx)
         }
+        // The settings are only known once they have been read, and whether to
+        // look for a newer Omassh at all is one of them.
+        self.look_for_an_update(cx);
     }
     pub fn save(&mut self) {
         if let Some(path) = &self.path

@@ -607,6 +607,20 @@ with a three-second timeout. The report omits the socket address, key
 fingerprints, comments and raw command output. The app neither changes the
 agent nor saves the report.
 
+**One request of its own.** Apart from the connections you ask for, Omassh
+looks up whether a newer version has been released. It reads one public page
+on github.com, at most once a day however often you open Omassh, using the
+`curl` your system already has. The request says only that it comes from
+Omassh. It carries nothing about you, your hosts, your keys or your settings,
+and nothing is sent back. A version only counts as available once the download
+for your system is attached to it, so you are never pointed at a release with
+nothing on it for you. Turn **Tell me about new versions** off in Settings and
+Omassh makes no request of its own at all; in `settings.json` this is
+`check_for_updates`. When Omassh finds one, the bar along the bottom says so,
+and choosing it opens the downloads page in your browser. Omassh never
+downloads or installs anything itself. `updates.json` beside your settings
+holds only when it last looked.
+
 ## Navigate the workspace
 
 Click a group to fold or expand it. Search by host, address, group, tag
@@ -774,7 +788,7 @@ Set `OMASSH_APP_HOME` to isolate preferences and saved connections.
 
 | File | What it controls |
 |---|---|
-| `settings.json` | Theme name, terminal font size, sidebar, address visibility, the Option key and saved window bounds |
+| `settings.json` | Theme name, terminal font size, sidebar, address visibility, the Option key, the version check and saved window bounds |
 | `themes/<name>.json` | Terminal palette and optional interface colors |
 | `keys.json` | Shortcut overrides for workspace commands |
 

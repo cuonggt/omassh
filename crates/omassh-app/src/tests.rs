@@ -167,6 +167,37 @@ fn option_can_be_told_to_be_alt_and_defaults_take_that_back(cx: &mut TestAppCont
     shell.read_with(cx, |s, _| assert!(!s.prefs.option_as_alt));
 }
 
+/// Looking up new versions is the only thing Omassh asks the network for on
+/// its own, so turning it off has to be reachable and has to stick.
+#[gpui::test]
+fn the_version_check_can_be_turned_off_and_is_on_to_begin_with(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    shell.read_with(cx, |s, _| assert!(s.prefs.check_for_updates));
+    click(cx, "Settings");
+    click(cx, "Tell me about new versions");
+    shell.read_with(cx, |s, _| {
+        assert!(!s.prefs.check_for_updates);
+        assert_eq!(s.overlay, Some(Overlay::Settings));
+    });
+    click(cx, "Restore defaults");
+    shell.read_with(cx, |s, _| assert!(s.prefs.check_for_updates));
+}
+
+#[gpui::test]
+fn a_newer_version_is_offered_along_the_bottom_once_one_is_found(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    assert!(
+        cx.debug_bounds("Open the downloads page").is_none(),
+        "there is nothing to say until a newer version has been found"
+    );
+    shell.update(cx, |s, cx| {
+        s.newer_version = Some("0.99.0".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Open the downloads page").is_some());
+}
+
 #[gpui::test]
 fn alt_arrows_belong_to_the_program_until_there_is_another_pane(cx: &mut TestAppContext) {
     use crate::preferences::Shortcut::{NextPane, PrevPane};

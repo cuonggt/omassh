@@ -16,6 +16,9 @@ pub struct Settings {
     pub show_addresses: bool,
     /// Only a Mac asks. There Option types characters of its own.
     pub option_as_alt: bool,
+    /// The one thing Omassh looks up for itself. Turning it off stops the app
+    /// making any request of its own accord.
+    pub check_for_updates: bool,
     pub window: Option<[f32; 4]>,
 }
 
@@ -30,6 +33,7 @@ impl Default for Settings {
             font: 14,
             show_addresses: false,
             option_as_alt: false,
+            check_for_updates: true,
             window: None,
         }
     }

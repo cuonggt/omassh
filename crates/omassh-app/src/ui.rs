@@ -1490,6 +1490,19 @@ impl Render for Shell {
                 ),
             )
         }
+        if let Some(found) = &self.newer_version {
+            footer = footer.child(
+                self.button(
+                    "newer-version",
+                    "Open the downloads page",
+                    Cmd::Downloads,
+                    cx,
+                )
+                .min_w_0()
+                .text_color(rgb(c.blue))
+                .child(div().truncate().child(format!("Omassh {found} is out"))),
+            )
+        }
         if self.snippets.busy() && self.overlay != Some(Overlay::Snippets) {
             footer = footer.child(
                 self.button(
