@@ -98,6 +98,14 @@ text. Treat the file as private. A backup does not include key files or
 passwords. If the database cannot be read or belongs to a newer version,
 Omassh leaves it alone. Restore a known good copy or update the app.
 
+**Omassh keeps the last three catalogs for you**, as `catalog.sqlite3.1`,
+`.2` and `.3` in the same folder, newest first. Each is taken when Omassh
+opens, before anything that session does, and only once the catalog it found
+read correctly, so a newer version always leaves the older one's catalog
+behind untouched. To go back, close Omassh, rename `catalog.sqlite3` out of
+the way and rename a copy to that name. The copies hold everything the
+catalog holds, so keep them just as private.
+
 A failed save keeps the draft open. If another window saved first, reopen
 Omassh to load its changes. To try a scratch profile, set `OMASSH_APP_HOME`.
 It does not create a separate OS keychain.

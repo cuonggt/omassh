@@ -56,6 +56,60 @@ fn connect(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+/// How many earlier catalogs to keep beside the live one.
+const COPIES: usize = 3;
+
+fn spare(path: &Path, n: usize) -> PathBuf {
+    path.with_extension(format!("sqlite3.{n}"))
+}
+
+/// Keeps the last few good catalogs beside the live one, so a version that
+/// writes something an earlier Omassh cannot read does not cost the user their
+/// hosts, and "Restore a backup" is advice they can actually follow. Called
+/// once the catalog has been read and validated, before this run changes
+/// anything. Failure is never allowed to stop Omassh opening.
+fn keep_a_copy(path: &Path, db: &Connection) {
+    // Only when the catalog has moved on since the newest copy, so launching
+    // repeatedly does not push the older ones out with identical files.
+    let newest = spare(path, 1);
+    let changed = match (fs::metadata(path), fs::metadata(&newest)) {
+        (Ok(live), Ok(kept)) => match (live.modified(), kept.modified()) {
+            (Ok(live), Ok(kept)) => live > kept,
+            _ => true,
+        },
+        (Ok(_), Err(_)) => true,
+        _ => return,
+    };
+    if !changed {
+        return;
+    }
+    let _ = fs::remove_file(spare(path, COPIES));
+    for n in (1..COPIES).rev() {
+        let _ = fs::rename(spare(path, n), spare(path, n + 1));
+    }
+    // A consistent snapshot even while another window is part way through a
+    // save, which copying a journalled file is not. It refuses to overwrite,
+    // so the rotation above has to happen first.
+    if db
+        .execute("VACUUM INTO ?1", [newest.to_string_lossy()])
+        .is_err()
+    {
+        let _ = fs::remove_file(&newest);
+        return;
+    }
+    keep_private(&newest);
+}
+
+/// A copy holds everything the catalog holds, so it is no more readable.
+#[cfg(unix)]
+fn keep_private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn keep_private(_: &Path) {}
+
 fn load(db: &Connection) -> Result<(String, Catalog)> {
     match db
         .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
@@ -253,6 +307,10 @@ impl Store {
         )
         .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)?;
+        // A fresh profile has nothing worth keeping yet.
+        if !fresh {
+            keep_a_copy(&path, &db);
+        }
         Ok((Self { path, revision }, data))
     }
 

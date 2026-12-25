@@ -1193,6 +1193,48 @@ fn failed_persistence_keeps_the_draft_and_its_new_group_out_of_the_sidebar(
     });
 }
 
+/// "Restore a backup and restart" is what Omassh tells someone whose catalog
+/// cannot be read, so one has to exist, and it has to open. The copy is taken
+/// before a newly installed version can write anything of its own.
+#[test]
+fn a_launch_keeps_the_catalog_it_found_and_that_copy_opens_on_its_own() {
+    use omassh_core::{store::Store, vault::System};
+    let dir = tempfile::tempdir().unwrap();
+    let spare = dir.path().join("catalog.sqlite3.1");
+
+    // A profile created a moment ago has nothing worth keeping.
+    let (mut db, mut data) = Store::open(dir.path()).unwrap();
+    assert!(!spare.exists());
+    let id = data.allocate();
+    data.groups.insert(
+        id,
+        omassh_core::catalog::Group {
+            name: "Lab".into(),
+            ..Default::default()
+        },
+    );
+    db.save(&mut data, None, &System).unwrap();
+
+    // The next launch keeps what it found, before it changes anything.
+    let (_, found) = Store::open(dir.path()).unwrap();
+    assert!(spare.exists());
+    assert!(found == data);
+
+    // Launching again with nothing changed does not push it out.
+    let again = std::fs::metadata(&spare).unwrap().modified().unwrap();
+    Store::open(dir.path()).unwrap();
+    assert_eq!(
+        std::fs::metadata(&spare).unwrap().modified().unwrap(),
+        again
+    );
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::copy(&spare, elsewhere.path().join("catalog.sqlite3")).unwrap();
+    let (_, restored) = Store::open(elsewhere.path()).unwrap();
+    assert!(restored == data, "a kept catalog must open on its own");
+    assert_eq!(restored.groups[&id].name, "Lab");
+}
+
 #[test]
 fn selecting_and_replacing_unicode_password_characters_never_exposes_them_in_the_form() {
     let data = crate::catalog::Catalog::default();
