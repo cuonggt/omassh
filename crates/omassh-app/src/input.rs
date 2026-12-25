@@ -15,7 +15,9 @@ impl Shell {
             )
         ) {
             match self.choices(cx).get(self.choice)?.cmd {
-                Cmd::Focus(id) => Some(Cmd::Edit(Kind::Host, Some(self.ws.sessions[&id].host))),
+                Cmd::Focus(id) => self.ws.sessions[&id]
+                    .host
+                    .map(|host| Cmd::Edit(Kind::Host, Some(host))),
                 Cmd::Visit(i) | Cmd::Open(i) | Cmd::Show(Overlay::Review(i, _)) => {
                     Some(Cmd::Edit(Kind::Host, Some(i)))
                 }
@@ -475,12 +477,13 @@ impl Shell {
             if self.overlay.is_some() {
                 if let Some(choice) = self.choices(cx).get(self.choice) {
                     let action = match choice.cmd {
-                        Focus(id) if m.alt && self.overlay == Some(Hosts) => {
-                            SplitHost(self.ws.sessions[&id].host, Axis::Down)
-                        }
-                        Focus(id) if m.shift && self.overlay == Some(Hosts) => {
-                            SplitHost(self.ws.sessions[&id].host, Axis::Right)
-                        }
+                        Focus(id) if m.alt && self.overlay == Some(Hosts) => self.ws.sessions[&id]
+                            .host
+                            .map_or(Focus(id), |host| SplitHost(host, Axis::Down)),
+                        Focus(id) if m.shift && self.overlay == Some(Hosts) => self.ws.sessions
+                            [&id]
+                            .host
+                            .map_or(Focus(id), |host| SplitHost(host, Axis::Right)),
                         Show(Review(host, _)) if m.alt => Show(Review(host, Some(Axis::Down))),
                         Show(Review(host, _)) if m.shift => Show(Review(host, Some(Axis::Right))),
                         Visit(host) | Open(host) if m.alt => SplitHost(host, Axis::Down),

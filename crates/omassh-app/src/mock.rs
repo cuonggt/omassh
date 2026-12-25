@@ -90,7 +90,8 @@ pub enum Ink {
 use Ink::*;
 pub type Line = Vec<(Ink, String)>;
 pub struct Session {
-    pub host: usize,
+    /// None for a shell on this computer, which belongs to no saved host.
+    pub host: Option<usize>,
     pub connection: Connection,
     pub name: String,
     pub unread: bool,
@@ -113,11 +114,11 @@ impl Session {
     }
 
     pub fn new(index: usize, connection: Connection) -> Self {
-        let mut s = Self::empty(index, connection);
+        let mut s = Self::empty(Some(index), connection);
         s.seed(index);
         s
     }
-    pub fn empty(index: usize, connection: Connection) -> Self {
+    pub fn empty(index: Option<usize>, connection: Connection) -> Self {
         Self {
             host: index,
             connection,
@@ -127,9 +128,9 @@ impl Session {
             input: String::new(),
             lines: vec![],
             path: match index {
-                0 => "/srv/api",
-                1 => "/srv/queue",
-                2 => "/var/lib/postgresql",
+                Some(0) => "/srv/api",
+                Some(1) => "/srv/queue",
+                Some(2) => "/var/lib/postgresql",
                 _ => "~",
             },
             history: vec![],

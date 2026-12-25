@@ -188,7 +188,11 @@ impl Workspace {
         self.space().tabs.get(self.space().current).map(|t| t.focus)
     }
     pub fn host(&self) -> Option<usize> {
-        self.active().map(|id| self.sessions[&id].host)
+        self.active().and_then(|id| self.sessions[&id].host)
+    }
+    /// A pane showing a shell on this computer rather than a saved host.
+    pub fn is_local(&self, id: Id) -> bool {
+        self.sessions.get(&id).is_some_and(|s| s.host.is_none())
     }
     pub fn switch(&mut self, i: usize) {
         if i < self.space().tabs.len() {
@@ -223,9 +227,19 @@ impl Workspace {
         connection: crate::catalog::Connection,
         axis: Option<Axis>,
     ) -> Id {
+        self.place(Session::empty(Some(host), connection), axis)
+    }
+
+    /// A shell on this computer. It has no host, so nothing here can look one
+    /// up for it: the pane is placed by the same rules as any other.
+    pub fn open_local(&mut self, connection: crate::catalog::Connection, axis: Option<Axis>) -> Id {
+        self.place(Session::empty(None, connection), axis)
+    }
+
+    fn place(&mut self, session: Session, axis: Option<Axis>) -> Id {
         self.serial += 1;
         let id = self.serial;
-        self.sessions.insert(id, Session::empty(host, connection));
+        self.sessions.insert(id, session);
         if let Some(axis) = axis
             && !self.space().tabs.is_empty()
         {
@@ -248,7 +262,7 @@ impl Workspace {
             .sessions
             .iter()
             .rev()
-            .find(|(id, s)| s.host == host && self.available_here(**id))
+            .find(|(id, s)| s.host == Some(host) && self.available_here(**id))
         {
             self.focus(id)
         } else {
@@ -274,6 +288,10 @@ impl Workspace {
     pub fn split(&mut self, axis: Axis) {
         if let Some(host) = self.host() {
             self.split_host(host, axis);
+        } else if let Some(id) = self.active().filter(|id| self.is_local(*id)) {
+            // place() falls back to a tab of its own when there is none to split.
+            let connection = self.sessions[&id].connection.clone();
+            self.open_local(connection, Some(axis));
         }
     }
 

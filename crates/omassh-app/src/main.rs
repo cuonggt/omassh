@@ -14,6 +14,7 @@ mod import;
 mod input;
 mod keys;
 mod library;
+mod local;
 mod mock;
 mod openssh;
 mod preferences;
@@ -96,6 +97,7 @@ enum Cmd {
     Form(FormAction),
     Visit(usize),
     Open(usize),
+    Local,
     Focus(Id),
     Select(usize),
     CloseTab(usize),
@@ -548,7 +550,7 @@ impl Shell {
                     .terminals
                     .iter()
                     .filter(|(id, t)| {
-                        self.ws.sessions[id].host == host
+                        self.ws.sessions[id].host == Some(host)
                             && self.ws.available_here(**id)
                             && matches!(t.read(cx).state, State::Live | State::Attaching)
                     })
@@ -561,6 +563,11 @@ impl Shell {
                 }
             }
             Open(host) if !self.demo() => self.overlay = Some(Overlay::Review(host, None)),
+            Local => {
+                if let Err(message) = self.open_local(None, cx) {
+                    self.warning = Some(message.into());
+                }
+            }
             SplitHost(host, axis) if !self.demo() => {
                 self.overlay = Some(Overlay::Review(host, Some(axis)))
             }
@@ -573,7 +580,15 @@ impl Shell {
             End(id) => self.end_session(id, cx),
             Reattach(id) => self.attach_session(id, false, cx),
             Split(axis)
-                if self.ws.active().is_some() && (!self.demo() || self.terminal().is_some()) =>
+                if self.ws.active().is_some_and(|id| self.ws.is_local(id))
+                    && (!self.demo() || self.terminal().is_some()) =>
+            {
+                if let Err(message) = self.open_local(Some(axis), cx) {
+                    self.warning = Some(message.into());
+                }
+            }
+            Split(axis)
+                if self.ws.host().is_some() && (!self.demo() || self.terminal().is_some()) =>
             {
                 self.overlay = Some(Overlay::Review(self.ws.host().unwrap(), Some(axis)));
             }
@@ -715,6 +730,7 @@ impl Shell {
                 I::Term,
                 Show(SshHosts),
             );
+            add("Local terminal", self.hint(Shortcut::Local), I::Term, Local);
             add(
                 "Switch space",
                 self.hint(Shortcut::Spaces),
@@ -944,6 +960,8 @@ impl Shell {
                     }
                     if self.can_reconnect(id, cx) {
                         add("Close ended session", "", I::Close, End(id));
+                    } else if self.ws.is_local(id) {
+                        add("End local shell", "", I::Close, Show(Disconnect(id)));
                     } else {
                         add("End SSH session", "", I::Close, Show(Disconnect(id)));
                     }

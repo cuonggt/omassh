@@ -405,7 +405,7 @@ impl Shell {
             let h = &data.hosts[&i];
             let current = self.ws.host() == Some(i);
             let live = self.terminals.iter().any(|(id, t)| {
-                self.ws.sessions[id].host == i
+                self.ws.sessions[id].host == Some(i)
                     && self.ws.available_here(*id)
                     && t.read(cx).state == State::Live
             });
@@ -474,7 +474,9 @@ impl Shell {
                 .when(active, |d| d.bg(rgb(c.hover)))
                 .child(icon(Icon::Term).text_color(rgb(if detached {
                     c.amber
-                } else if ssh == Some("SSH") {
+                } else if self.session_state(id, cx) == Some(State::Live)
+                    && !self.ending.contains(&id)
+                {
                     c.green
                 } else {
                     c.dim
@@ -658,6 +660,7 @@ impl Shell {
     fn pane(&self, id: Id, b: Rect, split: bool, zoom: bool, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
         let s = &self.ws.sessions[&id];
+        let local = s.host.is_none();
         let h = &s.connection;
         let active = self.ws.active() == Some(id);
         let state = self.session_state(id, cx);
@@ -723,7 +726,11 @@ impl Shell {
                     cx,
                 ));
             }
-            if (exited || retry) && !empty_terminal && b.w > 300. && !self.ending.contains(&id) {
+            if (retry || (exited && !local))
+                && !empty_terminal
+                && b.w > 300.
+                && !self.ending.contains(&id)
+            {
                 let action = if retry { "Reattach" } else { "Reconnect" };
                 header = header.child(
                     self.button(
@@ -746,6 +753,8 @@ impl Shell {
                 ("end-ssh", id),
                 if exited {
                     "Close ended session"
+                } else if local {
+                    "End local shell"
                 } else {
                     "End SSH session"
                 },
@@ -757,12 +766,14 @@ impl Shell {
                 },
                 cx,
             ));
-        } else if b.w > 320. {
+        } else if b.w > 320.
+            && let Some(host) = s.host
+        {
             header = header.child(
                 self.button(
                     ("connect", id),
                     "Connect via SSH",
-                    Cmd::Show(Overlay::Review(s.host, None)),
+                    Cmd::Show(Overlay::Review(host, None)),
                     cx,
                 )
                 .flex_none()
@@ -839,6 +850,17 @@ impl Shell {
                 State::Outdated => (
                     "Another version of Omassh started this session, so it cannot be shown here. It is still running.",
                     "End session",
+                    Cmd::End(id),
+                ),
+                // A shell on this computer has no connection to review, and
+                // starting one again is a pane of its own.
+                _ if local => (
+                    if matches!(state, State::Lost) {
+                        "The session process is gone."
+                    } else {
+                        "The shell exited."
+                    },
+                    "Close pane",
                     Cmd::End(id),
                 ),
                 State::Lost => (
@@ -1104,10 +1126,11 @@ impl Shell {
                 .child(frame.child(self.review(host, axis, cx)));
         }
         if let Overlay::Disconnect(id) = overlay {
+            let local = self.ws.is_local(id);
             let name = &self.ws.sessions[&id].connection.name;
             return base.pt_0().items_center().child(frame.child(col().w(px(410.)).p(px(20.)).gap(px(16.))
-                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).truncate().child(format!("End SSH session on {name}?")))
-                .child(div().text_color(rgb(c.muted)).child("This closes the connection and removes its scrollback. Detach or quit Omassh to keep it running."))
+                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).truncate().child(if local { "End the local shell?".to_owned() } else { format!("End SSH session on {name}?") }))
+                .child(div().text_color(rgb(c.muted)).child(if local { "This ends the shell and removes its scrollback. Detach or quit Omassh to keep it running." } else { "This closes the connection and removes its scrollback. Detach or quit Omassh to keep it running." }))
                 .child(row().gap(px(8.)).child(spacer())
                     .child(self.button("cancel-end","Cancel",Cmd::Dismiss,cx).px(px(10.)).h(px(30.)).child("Cancel"))
                     .child(self.button("end-now","End session",Cmd::End(id),cx).px(px(10.)).h(px(30.)).bg(rgb(c.selected)).text_color(rgb(c.amber)).child("End session")))));
@@ -1437,8 +1460,12 @@ impl Render for Shell {
             .child("Omassh")
             .child(
                 if let Some(status) = self.ws.active().and_then(|id| self.session_label(id, cx)) {
+                    let live = self.ws.active().is_some_and(|id| {
+                        self.session_state(id, cx) == Some(State::Live)
+                            && !self.ending.contains(&id)
+                    });
                     div()
-                        .text_color(rgb(if status == "SSH" { c.green } else { c.amber }))
+                        .text_color(rgb(if live { c.green } else { c.amber }))
                         .child(if status == "SSH" { "OpenSSH" } else { status })
                 } else if self.demo() {
                     div().text_color(rgb(c.amber)).child("Demo")

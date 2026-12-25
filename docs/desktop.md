@@ -246,6 +246,37 @@ Port checks, switching panes and restoring sessions add no entries.
 Deleting a host removes its launches. **Clear history** asks for confirmation
 and leaves saved hosts, active sessions and scrollback intact.
 
+## Local terminal
+
+Choose **Local terminal** in the command palette for a shell on this computer,
+in a tab of its own. Nothing connects, so there is no host to pick, no review
+and no entry in connection history. The pane is labelled **Local** and shows
+the shell it runs beside that. A running shell is marked **Shell**, where a
+session over SSH is marked **SSH**.
+
+Omassh starts the shell your system says you chose: `SHELL` on macOS and
+Linux, `COMSPEC` on Windows. Only an absolute path is run, and `/bin/sh`
+stands in when there is no absolute one. A shell named `zsh`, `bash`, `fish`,
+`ksh`, `csh` or `tcsh` is started as a login shell, so the PATH you see in
+your own terminal is the PATH you get here. Started from the Dock or an
+application menu, Omassh would otherwise have only the short one the desktop
+gives it.
+
+The pane behaves like any other. Split it and you get a second shell rather
+than a review. It keeps running when you close the window and comes back when
+you reopen the profile, because it has a background process of its own, as an
+[SSH session does](#resume-your-workspace). **End local shell** stops it and
+asks first, since a program may still be running in it. A shell that exits
+says so in its pane and offers to close it.
+
+**Local terminal** has no shortcut until you give it one. Open **Shortcuts**
+in Settings and assign a key to `terminal.local`.
+
+While a local shell is open, Omassh writes a newer `workspace.json`. An
+earlier version keeps that file but cannot read it and starts with an empty
+workspace, so end local shells first if you mean to go back a version and
+want your layout.
+
 ## SSH tunnels
 
 Open **SSH tunnels** with Cmd/Ctrl+Shift+J or the route icon beside **SSH**.
@@ -1020,6 +1051,15 @@ cargo test --locked -p omassh-app interactive_openssh -- --ignored
 cargo test --locked -p omassh-app keygen_uses -- --ignored
 ```
 
+One more opt-in test starts the shell this computer would give you itself,
+login flag and all, and checks the pane is still live a moment later. A shell
+handed an argument it does not take prints its complaint and exits instead. It
+needs no server and no network.
+
+```sh
+cargo test --locked -p omassh-app the_chosen_shell -- --ignored
+```
+
 To capture a native frame on macOS or Windows, use a test build. The window
 exits after saving. Omit `OMASSH_SCENE` for the default session, or use
 `split`, `commands`, `settings`, `diagnostics`, `review`, `host`, `group`,
@@ -1041,7 +1081,9 @@ the catalog, inheritance, SQLite transactions and credential references.
 handles their commands. Input, workspace rendering and preferences live in
 `input.rs`, `ui.rs` and `theme.rs`. Local discovery lives in `openssh.rs`
 and the status panel in `diagnostics.rs`. The connection review and argument
-builder live in `connect.rs`. `keys.rs` handles key selection and generation.
+builder live in `connect.rs`. `keys.rs` handles key selection and generation. `local.rs` picks the shell
+this computer offers and opens it through the same holder, without any of
+`connect.rs`: a local shell reaches no host.
 `probe.rs`, `external.rs` and `history.rs` handle checks, terminal handoff
 and recent launches. The per-profile lock and versioned workspace
 live in `resume.rs`. The `omassh-terminal` crate starts a headless copy of

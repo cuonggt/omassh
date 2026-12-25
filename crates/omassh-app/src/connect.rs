@@ -485,26 +485,34 @@ pub fn direct_login(config: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// What a session's state is called in the window. A shell on this computer
+/// never connected, so every word naming a connection would be a lie on it.
+fn label(state: omassh_terminal::holder::State, local: bool) -> &'static str {
+    use omassh_terminal::holder::State::*;
+    match (state, local) {
+        (Live, true) => "Shell",
+        (Live, false) => "SSH",
+        (Attaching, _) => "Attaching…",
+        (Ended(Some(0)), _) => "Ended",
+        (Ended(Some(255)), false) => "SSH disconnected",
+        (Ended(_), true) => "Shell exited",
+        (Ended(_), false) => "Session ended",
+        (Lost, _) => "Session lost",
+        (Unavailable, _) => "Unavailable",
+        (Outdated, _) => "Other version",
+    }
+}
+
 impl Shell {
     pub fn terminal(&self) -> Option<&Entity<TerminalView>> {
         self.terminals.get(&self.ws.active()?)
     }
 
     pub fn session_label(&self, id: Id, cx: &App) -> Option<&'static str> {
-        use omassh_terminal::holder::State::*;
         if self.ending.contains(&id) {
             return Some("Ending…");
         }
-        Some(match self.session_state(id, cx)? {
-            Live => "SSH",
-            Attaching => "Attaching…",
-            Ended(Some(0)) => "Ended",
-            Ended(Some(255)) => "SSH disconnected",
-            Ended(_) => "Session ended",
-            Lost => "Session lost",
-            Unavailable => "Unavailable",
-            Outdated => "Other version",
-        })
+        Some(label(self.session_state(id, cx)?, self.ws.is_local(id)))
     }
 
     pub fn session_state(&self, id: Id, cx: &App) -> Option<omassh_terminal::holder::State> {
@@ -647,11 +655,17 @@ impl Shell {
             let executable = crate::program()?;
             let program = self.client()?.to_owned();
             let theme = self.prefs.terminal_theme();
-            let id = self.register(host, plan.connection, axis, replace, |endpoint, profile| {
-                endpoint
-                    .launch(profile, &executable, &program, &plan.args, password, theme)
-                    .is_ok()
-            })?;
+            let id = self.register(
+                Some(host),
+                plan.connection,
+                axis,
+                replace,
+                |endpoint, profile| {
+                    endpoint
+                        .launch(profile, &executable, &program, &plan.args, password, theme)
+                        .is_ok()
+                },
+            )?;
             self.record_launch(host, &self.ws.sessions[&id].connection.clone(), false);
             self.attach_session(id, true, cx);
             return Ok(());
@@ -916,7 +930,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ssh, Use, build, plan, shell_quote, windows_quote};
+    use super::{Ssh, Use, build, label, plan, shell_quote, windows_quote};
     use crate::{
         catalog::{Catalog, Profile},
         mock,
@@ -1268,5 +1282,30 @@ mod tests {
         h.profile = Profile::default();
         h.addr = "-oProxyCommand=bad".into();
         assert!(plan(&db, 0).is_err());
+    }
+
+    #[test]
+    fn nothing_a_local_shell_is_called_mentions_a_connection() {
+        use omassh_terminal::holder::State::*;
+        let states = [
+            Attaching,
+            Live,
+            Ended(Some(0)),
+            Ended(Some(1)),
+            Ended(Some(255)),
+            Lost,
+            Unavailable,
+            Outdated,
+        ];
+        for state in states {
+            let shown = label(state, true);
+            assert!(
+                !shown.contains("SSH") && !shown.contains("connect"),
+                "a local shell in {state:?} is called {shown:?}"
+            );
+        }
+        // The same states keep naming the connection for a session that has one.
+        assert_eq!(label(Live, false), "SSH");
+        assert_eq!(label(Ended(Some(255)), false), "SSH disconnected");
     }
 }

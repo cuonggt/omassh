@@ -59,12 +59,16 @@ impl Shell {
     ) -> Option<(Id, Option<Axis>, Option<Id>)> {
         match overlay? {
             Overlay::Review(host, axis) => Some((host, axis, None)),
-            Overlay::Recover(id) => Some((self.ws.sessions.get(&id)?.host, None, Some(id))),
+            Overlay::Recover(id) => Some((self.ws.sessions.get(&id)?.host?, None, Some(id))),
             _ => None,
         }
     }
 
     pub fn recovery(&self, id: Id, cx: &App) -> Option<Cmd> {
+        // Starting a shell again is a new pane, not a review of a host.
+        if self.ws.is_local(id) {
+            return None;
+        }
         if self.can_reconnect(id, cx) {
             Some(Cmd::Show(Overlay::Recover(id)))
         } else if self.session_state(id, cx) == Some(State::Unavailable)

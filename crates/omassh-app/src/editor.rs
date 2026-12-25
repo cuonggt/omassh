@@ -88,7 +88,7 @@ impl Shell {
                 {
                     e.blocked = Some("Disconnect Files before deleting this host.");
                 }
-                if e.kind == Kind::Host && self.ws.sessions.values().any(|s| Some(s.host) == e.id) {
+                if e.kind == Kind::Host && self.ws.sessions.values().any(|s| s.host == e.id) {
                     e.blocked = Some("End this host’s sessions before deleting it.");
                 }
             }

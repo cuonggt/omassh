@@ -126,7 +126,7 @@ fn activity_can_return_to_an_empty_space_and_host_visits_are_local(cx: &mut Test
         shell.update(cx, |s, _| {
             assert_eq!(s.ws.active(), None);
             assert_eq!(s.ws.space().name, "Review");
-            s.ws.visit(s.ws.sessions[&1].host);
+            s.ws.visit(s.ws.sessions[&1].host.unwrap());
             assert_eq!(s.ws.active(), Some(4));
             assert_eq!(s.ws.location(1), Some((0, 0)));
             s.ws.end(2);

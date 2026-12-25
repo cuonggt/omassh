@@ -16,6 +16,10 @@ use std::{
 };
 
 const SPACES_VERSION: u32 = 3;
+/// Written only once a shell on this computer is open, because such a session
+/// has no host and an earlier build would reject the field as missing rather
+/// than quietly drop the pane.
+const LOCAL_VERSION: u32 = 4;
 const INVALID: &str = "Cannot restore workspace.json. The original file was kept.";
 const WRITE_ERROR: &str = "Cannot save workspace. Check folder permissions before quitting.";
 
@@ -23,7 +27,8 @@ const WRITE_ERROR: &str = "Cannot save workspace. Check folder permissions befor
 struct SavedSession {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
-    host: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<Id>,
     connection: catalog::Connection,
     endpoint: Endpoint,
 }
@@ -62,7 +67,7 @@ impl Saved {
                 spaces.current_mut().current = current;
                 Some(spaces)
             }
-            (SPACES_VERSION, None, None, Some(spaces)) => Some(spaces),
+            (SPACES_VERSION | LOCAL_VERSION, None, None, Some(spaces)) => Some(spaces),
             _ => None,
         }
     }
@@ -99,7 +104,7 @@ impl Saved {
             && self.sessions.iter().all(|(id, s)| {
                 (1..=self.serial).contains(id)
                     && crate::sessions::valid_name(&s.name)
-                    && ws.catalog.hosts.contains_key(&s.host)
+                    && s.host.is_none_or(|h| ws.catalog.hosts.contains_key(&h))
                     && endpoints.insert(&s.endpoint)
             })
             && spaces
@@ -183,9 +188,14 @@ impl WorkspaceFile {
     pub(super) fn save(&mut self, ws: &Workspace) -> io::Result<()> {
         let mut collapsed: Vec<_> = ws.collapsed.iter().copied().collect();
         collapsed.sort_unstable();
-        let legacy = ws.spaces.is_default();
+        // A session without a host needs the newer shape, so such a workspace
+        // never takes the older single-layout form an earlier build would read.
+        let local = ws.sessions.values().any(|s| s.host.is_none());
+        let legacy = ws.spaces.is_default() && !local;
         let saved = Saved {
-            version: if !legacy {
+            version: if local {
+                LOCAL_VERSION
+            } else if !legacy {
                 SPACES_VERSION
             } else if self.tunnels.is_empty() {
                 1
@@ -292,7 +302,7 @@ impl Shell {
     // a removable missing session, never an unregistered live connection.
     pub fn register(
         &mut self,
-        host: Id,
+        host: Option<Id>,
         connection: catalog::Connection,
         axis: Option<Axis>,
         replace: Option<Id>,
@@ -314,8 +324,10 @@ impl Shell {
                 .ok_or("Session no longer exists.")?;
             old = Some(std::mem::replace(&mut session.connection, connection));
             id
-        } else {
+        } else if let Some(host) = host {
             self.ws.open_ssh(host, connection, axis)
+        } else {
+            self.ws.open_local(connection, axis)
         };
         let endpoint = Endpoint::create();
         let retired = file.handles.insert(id, endpoint.clone());
@@ -330,7 +342,7 @@ impl Shell {
             }
             return Ok(id);
         } else {
-            "Could not start the SSH session process. Check the app installation."
+            "Could not start the session process. Check the app installation."
         };
         if let (Some(connection), Some(retired)) = (old, retired) {
             file.handles.insert(id, retired);
@@ -406,6 +418,51 @@ mod tests {
         let id = ws.open_ssh(host, ws.catalog.connect(host), axis);
         file.handles.insert(id, Endpoint::create());
         id
+    }
+
+    fn add_local(ws: &mut Workspace, file: &mut WorkspaceFile, axis: Option<Axis>) -> Id {
+        let connection = catalog::Connection {
+            name: "Local".into(),
+            addr: "zsh".into(),
+            user: String::new(),
+            jump: String::new(),
+        };
+        let id = ws.open_local(connection, axis);
+        file.handles.insert(id, Endpoint::create());
+        id
+    }
+
+    #[test]
+    fn a_local_shell_comes_back_with_no_host_and_only_then_is_the_file_marked_newer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ws = workspace();
+        let mut file = WorkspaceFile::open(tmp.path(), &mut ws).unwrap();
+        let remote = add(&mut ws, &mut file, 1, None);
+        file.save(&ws).unwrap();
+        let path = tmp.path().join("workspace.json");
+        // Sessions on hosts alone leave the file exactly as earlier builds
+        // wrote it, so moving back a version keeps the layout.
+        let saved: Saved = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.version, 1);
+        let shell = add_local(&mut ws, &mut file, Some(Axis::Right));
+        file.save(&ws).unwrap();
+        let contents = fs::read_to_string(&path).unwrap();
+        let saved: Saved = serde_json::from_str(&contents).unwrap();
+        assert_eq!(saved.version, LOCAL_VERSION);
+        // A session with no host writes no host at all, rather than a number
+        // that would point at somebody else's machine.
+        assert!(!contents.contains("\"host\":null"));
+        assert_eq!(contents.matches("\"host\"").count(), 1);
+        let handles = file.handles.clone();
+        drop(file);
+        let mut restored = workspace();
+        let loaded = WorkspaceFile::open(tmp.path(), &mut restored).unwrap();
+        assert!(loaded.handles == handles);
+        assert_eq!(restored.sessions[&shell].host, None);
+        assert_eq!(restored.sessions[&remote].host, Some(1));
+        assert!(restored.is_local(shell) && !restored.is_local(remote));
+        assert_eq!(restored.sessions[&shell].connection.name, "Local");
+        assert_eq!(restored.space().tabs[0].layout.ids(), [remote, shell]);
     }
 
     #[test]
@@ -620,7 +677,7 @@ mod tests {
             let id = add(&mut s.ws, &mut file, 0, None);
             s.resume = Some(file);
             let launch = s.register(
-                1,
+                Some(1),
                 s.ws.catalog.connect(1),
                 Some(Axis::Right),
                 None,
@@ -631,7 +688,7 @@ mod tests {
             assert_eq!(s.ws.active(), Some(id));
             assert_eq!(s.ws.sessions.len(), 1);
             s.resume.as_mut().unwrap().profile = tmp.path().join("missing");
-            let save = s.register(1, s.ws.catalog.connect(1), None, None, |_, _| {
+            let save = s.register(Some(1), s.ws.catalog.connect(1), None, None, |_, _| {
                 panic!("untracked session")
             });
             assert_eq!(save, Err(WRITE_ERROR));
@@ -659,13 +716,17 @@ mod tests {
             s.resume = Some(file);
             s.ws.catalog.hosts.get_mut(&1).unwrap().name = "replacement".into();
             assert!(
-                s.register(1, s.ws.catalog.connect(1), None, Some(id), |_, _| false)
-                    .is_err()
+                s.register(Some(1), s.ws.catalog.connect(1), None, Some(id), |_, _| {
+                    false
+                })
+                .is_err()
             );
             assert_eq!(s.ws.sessions[&id].connection.name, "worker-02");
             assert!(s.resume.as_ref().unwrap().handles[&id] == previous);
             assert_eq!(
-                s.register(1, s.ws.catalog.connect(1), None, Some(id), |_, _| true),
+                s.register(Some(1), s.ws.catalog.connect(1), None, Some(id), |_, _| {
+                    true
+                }),
                 Ok(id)
             );
             assert_eq!(s.ws.sessions[&id].connection.name, "replacement");

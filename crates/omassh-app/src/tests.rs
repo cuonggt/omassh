@@ -1601,3 +1601,35 @@ fn tunnel_editor_validates_switches_direction_and_reviews_without_connecting(
     );
     shell.read_with(cx, |s, _| assert!(s.ws.catalog.tunnels.is_empty()));
 }
+
+#[gpui::test]
+fn a_local_shell_opens_a_pane_of_its_own_with_no_host_to_edit(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    shell.update(cx, |s, cx| s.dispatch(super::Cmd::Local, cx));
+    shell.read_with(cx, |s, cx| {
+        let id = s.ws.active().expect("a pane for the shell");
+        assert!(s.ws.is_local(id));
+        assert_eq!(s.ws.sessions[&id].title(), "Local");
+        assert_eq!(s.ws.sessions[&id].host, None);
+        assert!(s.warning.is_none());
+        // There is no host behind this pane, so nothing offers to edit one.
+        assert_eq!(s.ws.host(), None);
+        assert_eq!(s.edit_selected(cx), None);
+    });
+}
+
+#[gpui::test]
+fn splitting_a_local_pane_opens_another_shell_rather_than_a_host_review(cx: &mut TestAppContext) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    shell.update(cx, |s, cx| {
+        s.dispatch(super::Cmd::Local, cx);
+        s.dispatch(super::Cmd::Split(super::Axis::Right), cx);
+    });
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.overlay, None);
+        let space = s.ws.space();
+        let ids = space.tabs[space.current].layout.ids();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.iter().all(|id| s.ws.is_local(*id)));
+    });
+}

@@ -50,6 +50,7 @@ commands! {
     Hosts, "host.search", "Find host or session", "cmd-k", "ctrl-shift-k";
     Sessions, "session.switch", "Switch session", "cmd-shift-s", "ctrl-shift-s";
     Ssh, "host.connect", "Connect with OpenSSH", "cmd-shift-o", "ctrl-shift-o";
+    Local, "terminal.local", "Local terminal", "", "";
     NewHost, "host.new", "New host", "cmd-n", "ctrl-shift-n";
     Import, "host.import", "Import from SSH config", "", "";
     NewGroup, "group.new", "New group", "cmd-shift-n", "ctrl-shift-g";
@@ -87,6 +88,7 @@ impl Shortcut {
             Self::Palette => Cmd::Show(Overlay::Commands),
             Self::Settings | Self::Themes => Cmd::Show(Overlay::Settings),
             Self::Keys => Cmd::Pref(super::Action::Page(super::Page::Keys)),
+            Self::Local => Cmd::Local,
             Self::Sidebar => Cmd::Sidebar,
             Self::Hosts => Cmd::Show(Overlay::Hosts),
             Self::Sessions => Cmd::Show(Overlay::Sessions),
