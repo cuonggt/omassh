@@ -67,13 +67,17 @@ pub fn offered(reply: &str) -> Option<String> {
 /// the system's own ssh: no second implementation to keep secure, and nothing
 /// added to the download. Where it is missing, there is simply no notice.
 pub async fn ask() -> Option<String> {
+    ask_at(RELEASES).await
+}
+
+async fn ask_at(url: &str) -> Option<String> {
     let mut child = async_process::Command::new("curl")
         .args(["--silent", "--fail", "--location"])
         .args(["--max-time", "20", "--max-filesize", "262144"])
         // Named for the program, not for whoever is running it.
         .args(["--user-agent", "omassh"])
         .arg("--")
-        .arg(RELEASES)
+        .arg(url)
         .stdin(async_process::Stdio::null())
         .stdout(async_process::Stdio::piped())
         .stderr(async_process::Stdio::null())
@@ -234,6 +238,55 @@ mod tests {
             None
         );
         assert_eq!(offered(&release("nightly", &dmg)), None);
+    }
+
+    /// Running the system's curl is the part that can only fail on a machine,
+    /// not in a type: a flag it does not take, a program that is not there, a
+    /// pipe read the wrong way. Answered here by a socket of our own, so the
+    /// test needs no host outside this machine.
+    #[test]
+    #[ignore = "requires a local socket and curl"]
+    fn the_lookup_runs_the_systems_own_curl_and_reads_back_what_it_sends() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = release(
+            "0.99.0",
+            &[
+                "Omassh-0.99.0-macos.dmg",
+                "Omassh-0.99.0-windows-setup.exe",
+                "omassh-0.99.0-linux-x86_64.tar.gz",
+                "omassh_0.99.0_amd64.deb",
+            ],
+        );
+        let serving = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // Read the request first: a reply to a socket still being written
+            // to is discarded on some systems.
+            let _ = stream.read(&mut [0; 2048]);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        });
+        let found = futures_lite::future::block_on(ask_at(&format!(
+            "http://127.0.0.1:{port}/releases/latest"
+        )));
+        serving.join().unwrap();
+        assert_eq!(found.as_deref(), Some("0.99.0"));
+    }
+
+    /// Nothing is announced when there is no answer at all, which is what a
+    /// machine without curl, or without a way out, looks like.
+    #[test]
+    #[ignore = "requires a local socket"]
+    fn a_lookup_that_goes_nowhere_announces_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let found = futures_lite::future::block_on(ask_at(&format!("http://127.0.0.1:{port}/")));
+        assert_eq!(found, None);
     }
 
     #[test]
