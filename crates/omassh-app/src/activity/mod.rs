@@ -250,6 +250,7 @@ impl Shell {
                     "Unavailable",
                     "Open the session to retry attachment.",
                 ),
+                Some(State::Outdated) => (Problem, "Other version", "Open the session to end it."),
                 Some(State::Lost | State::Ended(Some(255))) => (
                     Problem,
                     "Disconnected",

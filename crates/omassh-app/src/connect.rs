@@ -503,6 +503,7 @@ impl Shell {
             Ended(_) => "Session ended",
             Lost => "Session lost",
             Unavailable => "Unavailable",
+            Outdated => "Other version",
         })
     }
 

@@ -16,6 +16,9 @@ pub enum State {
     Ended(Option<u32>),
     Lost,
     Unavailable,
+    /// Started by an Omassh whose sessions this one cannot show. It is still
+    /// running, and can still be ended.
+    Outdated,
 }
 
 type Packet = (u8, Vec<u8>);
@@ -105,19 +108,25 @@ impl Reader {
             if let Some(code) = self.endpoint.status(&self.profile) {
                 return Ok(State::Ended(code));
             }
-            let result = self
-                .endpoint
-                .connect(&self.profile, ATTACH)
-                .and_then(|mut stream| {
-                    send(&mut stream, SIZE, &grid)?;
-                    Ok(stream)
-                });
+            let result =
+                self.endpoint
+                    .connect(&self.profile, ATTACH)
+                    .and_then(|(mut stream, peer)| {
+                        // Say so plainly when the session speaks another protocol,
+                        // instead of offering a reattachment that cannot work.
+                        if !(OLDEST..=PROTOCOL).contains(&peer) {
+                            return Ok(None);
+                        }
+                        send(&mut stream, SIZE, &grid)?;
+                        Ok(Some(stream))
+                    });
             match result {
                 Err(e) if missing(&e) && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(25));
                 }
                 Err(e) => return Err(e),
-                Ok(mut stream) => {
+                Ok(None) => return Ok(State::Outdated),
+                Ok(Some(mut stream)) => {
                     let (kind, data) = receive(&mut stream, MAX_SCREEN)?;
                     if kind == BUSY && Instant::now() < deadline {
                         thread::sleep(Duration::from_millis(25));
@@ -159,7 +168,9 @@ impl Reader {
                     vt.lock().unwrap().resize(cols, rows, w.into(), h.into());
                 }
                 EXIT => return Ok(State::Ended(serde_json::from_slice(&data)?)),
-                _ => anyhow::bail!("Unexpected terminal packet"),
+                // A session held by a newer Omassh may send something this
+                // window predates. Passing over it keeps the terminal usable.
+                _ => {}
             }
             let _ = events.try_send(State::Live);
         }
@@ -171,4 +182,43 @@ fn restore(vt: &Mutex<Vt>, data: &[u8]) -> Result<()> {
     let Size(cols, rows, w, h) = Size::parse(&data[..8])?;
     vt.lock().unwrap().restore(cols, rows, w, h, &data[8..]);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vt::Rgb;
+
+    /// A session another Omassh is holding must be named as that, not reported
+    /// as unreachable with a reattachment the user can retry for ever.
+    #[test]
+    fn a_window_names_a_session_held_by_another_version_rather_than_inviting_a_retry() {
+        let profile = std::env::temp_dir().join(format!("omassh-other-{}", Uuid::new_v4()));
+        let endpoint = Endpoint::create();
+        let dir = endpoint.dir(&profile);
+        create_private(&dir).unwrap();
+        let listener = UnixListener::bind(dir.join("pty")).unwrap();
+        let answering = thread::spawn(move || {
+            let mut stream = listener.incoming().flatten().next().unwrap();
+            let mut hello = [0; GREETING + 16 + 1];
+            stream.read_exact(&mut hello).unwrap();
+            stream.write_all(MAGIC).unwrap();
+            // A protocol this build cannot follow, as a later one would answer.
+            stream.write_all(&[PROTOCOL + 1]).unwrap();
+            stream.flush().unwrap();
+        });
+        let theme = Theme {
+            fg: Rgb::hex(0xe0e0e0),
+            bg: Rgb::hex(0x16181f),
+            cursor: Rgb::hex(0xffffff),
+            selection_bg: Rgb::hex(0x444466),
+            palette16: [Rgb::hex(0xf14e50); 16],
+        };
+        let (_link, reader) = Link::new(profile.clone(), endpoint.clone(), false);
+        let (events, _watching) = async_channel::bounded(8);
+        let state = reader.run(Arc::new(Mutex::new(Vt::new(80, 24, theme))), events);
+        answering.join().unwrap();
+        endpoint.forget(&profile);
+        assert_eq!(state, State::Outdated);
+    }
 }

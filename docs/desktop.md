@@ -28,6 +28,9 @@ Linux files, `amd64` and `x86_64` are for Intel and AMD processors, `arm64` and
 keep running. On macOS quit Omassh first, because Finder does not replace an
 app that is open. Elsewhere the window can stay open too, and you get the new
 version when you quit and open it again. Settings shows which one that is.
+Should a session ever turn out to have been started by a version this one
+cannot show, it says **Other version** and offers to end it, so nothing is
+left running that you cannot reach.
 
 **Removing Omassh keeps your hosts.** They stay in the [config
 folder](#local-data-and-recovery). On Windows end your sessions and tunnels

@@ -33,7 +33,16 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const ARG: &str = "--omassh-session-holder-v1";
-const VERSION: &[u8] = b"OmasshPTY\x01";
+/// The greeting is nine bytes that never change, then one byte of protocol.
+/// A window sends the OLDEST protocol it can still speak, not the newest: a
+/// holder started by an earlier Omassh refuses a byte it does not know, and a
+/// running one can never be taught. The holder answers with what it really
+/// speaks, so a newer window can suit itself to an older session instead of
+/// leaving the user with a shell it can neither show nor stop.
+const MAGIC: &[u8] = b"OmasshPTY";
+const PROTOCOL: u8 = 1;
+const OLDEST: u8 = 1;
+const GREETING: usize = MAGIC.len() + 1;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_SCREEN: usize = 32 * 1024 * 1024;
 const MAX_INPUT: usize = 1024 * 1024 + 64;
@@ -174,18 +183,22 @@ impl Endpoint {
         result
     }
 
-    fn connect(&self, profile: &Path, action: u8) -> Result<UnixStream> {
+    /// Also reports the protocol the holder answered with. Whoever needs more
+    /// than stopping has to look at it, because a session another Omassh
+    /// started may not understand the rest of this conversation.
+    fn connect(&self, profile: &Path, action: u8) -> Result<(UnixStream, u8)> {
         let dir = self.dir(profile);
         private(&dir)?;
         let mut stream = UnixStream::connect(dir.join("pty"))?;
         secure(&stream)?;
-        stream.write_all(VERSION)?;
+        stream.write_all(MAGIC)?;
+        stream.write_all(&[OLDEST])?;
         stream.write_all(self.0.as_bytes())?;
         stream.write_all(&[action])?;
-        let mut version = [0; VERSION.len()];
-        stream.read_exact(&mut version)?;
-        ensure!(version == VERSION, "Incompatible session");
-        Ok(stream)
+        let mut greeting = [0; GREETING];
+        stream.read_exact(&mut greeting)?;
+        ensure!(&greeting[..MAGIC.len()] == MAGIC, "Incompatible session");
+        Ok((stream, greeting[MAGIC.len()]))
     }
 
     fn status(&self, profile: &Path) -> Option<Option<u32>> {
@@ -196,14 +209,16 @@ impl Endpoint {
     }
 
     /// Only a confirmed termination or a provably absent holder may be
-    /// forgotten. A timeout or an incompatible version could still be live.
+    /// forgotten; a timeout could still be live. Stopping asks nothing of the
+    /// protocol beyond the greeting, so a session this Omassh is too new or
+    /// too old to show can still be ended rather than left running for good.
     pub fn end(&self, profile: &Path) -> Result<()> {
         let dir = self.dir(profile);
         if self.status(profile).is_some() {
             return Ok(());
         }
         let mut stream = match self.connect(profile, STOP) {
-            Ok(s) => s,
+            Ok((s, _)) => s,
             Err(e) if missing(&e) => {
                 // A close can race with startup. Removing an empty directory
                 // atomically prevents a delayed bind (which precedes PTY spawn).
@@ -217,7 +232,7 @@ impl Endpoint {
                 }
                 std::thread::sleep(Duration::from_millis(40));
                 match self.connect(profile, STOP) {
-                    Ok(s) => s,
+                    Ok((s, _)) => s,
                     Err(e)
                         if e.downcast_ref::<io::Error>().is_some_and(|error| {
                             error.kind() == io::ErrorKind::ConnectionRefused

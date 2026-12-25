@@ -648,7 +648,7 @@ impl Shell {
     fn terminal_replaced(&self, id: Id, cx: &App) -> bool {
         matches!(
             self.session_state(id, cx),
-            Some(State::Ended(_) | State::Lost | State::Unavailable)
+            Some(State::Ended(_) | State::Lost | State::Unavailable | State::Outdated)
         ) && self
             .terminals
             .get(&id)
@@ -836,6 +836,11 @@ impl Shell {
                 State::Unavailable => {
                     ("Cannot reach this terminal.", "Reattach", Cmd::Reattach(id))
                 }
+                State::Outdated => (
+                    "Another version of Omassh started this session, so it cannot be shown here. It is still running.",
+                    "End session",
+                    Cmd::End(id),
+                ),
                 State::Lost => (
                     "The session process is gone.",
                     "Review connection",

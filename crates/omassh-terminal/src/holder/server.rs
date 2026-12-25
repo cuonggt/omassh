@@ -143,14 +143,17 @@ pub(super) fn run(
 
 pub(super) fn authorize(stream: &mut UnixStream, endpoint: &Endpoint) -> Result<u8> {
     secure(stream)?;
-    let mut hello = [0; VERSION.len() + 16 + 1];
+    let mut hello = [0; GREETING + 16 + 1];
     stream.read_exact(&mut hello)?;
     ensure!(
-        &hello[..VERSION.len()] == VERSION
-            && &hello[VERSION.len()..VERSION.len() + 16] == endpoint.0.as_bytes(),
+        &hello[..MAGIC.len()] == MAGIC && &hello[GREETING..GREETING + 16] == endpoint.0.as_bytes(),
         "Unauthorized attachment"
     );
-    stream.write_all(VERSION)?;
+    // Answer whichever protocol the window named and leave the choice to it.
+    // Stopping needs nothing beyond this greeting, so even a window too new to
+    // show this session can end it instead of leaving it running for good.
+    stream.write_all(MAGIC)?;
+    stream.write_all(&[PROTOCOL])?;
     Ok(hello[hello.len() - 1])
 }
 
@@ -225,7 +228,10 @@ fn serve(mut stream: UnixStream, endpoint: &Endpoint, shared: &Shared) -> Result
                     session.publish(SIZE, data);
                 }
                 THEME => session.vt.set_theme(serde_json::from_slice(&data)?),
-                _ => anyhow::bail!("Invalid session request"),
+                // A newer window may ask for something this session predates.
+                // Passing over it keeps the shell alive; ending the session
+                // would make every later change strand whatever is running.
+                _ => {}
             }
         }
     })();
@@ -243,25 +249,56 @@ mod tests {
     fn only_the_matching_holder_and_protocol_can_attach_or_stop() {
         let owner = Endpoint::create();
         for action in [ATTACH, STOP] {
-            for (correct_version, token) in [
+            for (correct_magic, token) in [
                 (true, owner.clone()),
                 (true, Endpoint::create()),
                 (false, owner.clone()),
             ] {
                 let (mut client, mut server) = UnixStream::pair().unwrap();
-                let mut header = VERSION.to_vec();
-                if !correct_version {
+                let mut header = MAGIC.to_vec();
+                if !correct_magic {
                     header[0] = 0;
                 }
+                header.push(OLDEST);
                 header.extend_from_slice(token.0.as_bytes());
                 header.push(action);
                 client.write_all(&header).unwrap();
                 let auth = authorize(&mut server, &owner);
                 assert_eq!(
                     auth.ok(),
-                    (correct_version && token == owner).then_some(action)
+                    (correct_magic && token == owner).then_some(action)
                 );
             }
+        }
+    }
+
+    /// Every holder since 0.24 reads ten fixed bytes and refuses anything else,
+    /// and a running one cannot be taught otherwise. If this fails, sessions
+    /// started by an installed Omassh would be left running with no window
+    /// able to show or stop them.
+    #[test]
+    fn a_window_still_greets_a_session_the_way_every_omassh_since_0_24_demands() {
+        assert_eq!([MAGIC, &[OLDEST][..]].concat(), b"OmasshPTY\x01");
+    }
+
+    /// Whatever protocol a window names, it is told what this session speaks,
+    /// so it can report an unusable session plainly and still end it. Refusing
+    /// here instead would leave the window guessing at a dropped connection.
+    #[test]
+    fn a_session_tells_every_window_it_trusts_which_protocol_it_speaks() {
+        for floor in [OLDEST, PROTOCOL, PROTOCOL + 1] {
+            let owner = Endpoint::create();
+            let (mut client, mut server) = UnixStream::pair().unwrap();
+            let mut header = MAGIC.to_vec();
+            header.push(floor);
+            header.extend_from_slice(owner.0.as_bytes());
+            header.push(ATTACH);
+            client.write_all(&header).unwrap();
+            assert_eq!(authorize(&mut server, &owner).ok(), Some(ATTACH));
+            let mut greeting = [0; GREETING];
+            client.read_exact(&mut greeting).unwrap();
+            assert_eq!(&greeting[..MAGIC.len()], MAGIC);
+            assert_eq!(greeting[MAGIC.len()], PROTOCOL);
         }
     }
 

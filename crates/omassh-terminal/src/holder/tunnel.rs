@@ -66,7 +66,7 @@ impl Endpoint {
             if self.status(profile).is_some() {
                 return Ok(TunnelState::Failed(Failure::Launch));
             }
-            let mut stream = self.connect(profile, STATUS)?;
+            let (mut stream, _) = self.connect(profile, STATUS)?;
             let (kind, data) = receive(&mut stream, 128)?;
             ensure!(kind == STATUS, "Unexpected reply");
             Ok(serde_json::from_slice(&data)?)
