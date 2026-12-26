@@ -13,6 +13,7 @@ use edit::Draft;
 use gpui::{Context, KeyDownEvent, ScrollHandle, Task, Window};
 use run::{Event, State};
 use std::{collections::BTreeSet, time::Duration};
+pub use view::script_text;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -477,7 +478,7 @@ impl Shell {
             }
             Remove(id) if page == Page::Delete(id) => {
                 let mut next = data.clone();
-                next.snippets.remove(&id);
+                next.remove_snippet(id);
                 return self.persist(next, id, cx);
             }
             Paste(id) if page == Page::Library && data.snippets.contains_key(&id) => {

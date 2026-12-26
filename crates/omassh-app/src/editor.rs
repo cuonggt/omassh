@@ -411,6 +411,7 @@ impl Shell {
             User => Some(&r.user),
             Key => Some(&r.key),
             Jump => Some(&r.jump),
+            AtLogin => Some(&r.at_login),
             _ => None,
         };
         if let Some(v) = inherited
@@ -440,6 +441,7 @@ impl Shell {
             User => "Default user",
             Key => "~/.ssh/id_ed25519",
             Jump => "Direct connection",
+            AtLogin => "No snippet",
             Password if e.existing_password(&self.ws.catalog) => {
                 "Leave blank to keep the saved password"
             }
@@ -745,6 +747,11 @@ impl Shell {
             if options.is_empty() {
                 list = list.child(note("Enter tags separated by commas.".into()));
             }
+            if e.focus == Field::AtLogin && data.snippets.is_empty() {
+                list = list.child(note(
+                    "Save a script under Snippets first. Then choose it here.".into(),
+                ));
+            }
             return pane
                 .child(heading(&e.focus.label(e.kind).to_uppercase()))
                 .child(list)
@@ -788,7 +795,7 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .gap(px(if compact { 6. } else { 14. }));
+            .gap(px(if compact { 6. } else { 10. }));
         if e.kind == Kind::Tunnel {
             details = details
                 .child(heading("TUNNEL PREVIEW"))
@@ -921,6 +928,12 @@ impl Shell {
                     "Jump host",
                     &show(&r.jump, "Direct connection"),
                     r.jump.from.as_deref(),
+                ))
+                .child(self.preview_row(
+                    Icon::Script,
+                    "Run at login",
+                    &show(&r.at_login, "No snippet"),
+                    r.at_login.from.as_deref(),
                 ));
         }
         pane = pane.child(details);
@@ -1117,8 +1130,7 @@ impl Shell {
             fields = fields.child(line);
         }
         let max_height: f32 = match e.kind {
-            Kind::Host => 450.,
-            Kind::Group => 438.,
+            Kind::Host | Kind::Group => 464.,
             Kind::Credential | Kind::Tunnel => 334.,
         };
         let extra = e

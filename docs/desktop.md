@@ -415,6 +415,36 @@ use the arrow keys to preview a script.
   to advertise bracketed paste. The foreground program controls how it
   handles the paste. Check the prompt before confirming.
 
+### Run a snippet at login
+
+Choose a snippet under **Run at login** in a host or group. Omassh types it
+and presses Enter at the first prompt of every new session on that host. It
+runs in your shell, so the folder it changes to, the variables it exports and
+the tmux session it opens are still there afterwards. A host without one of
+its own uses the snippet of its nearest group, like any other
+[setting](#edit-connections).
+
+The connection review shows the script. Press **S** or choose **Skip once** to
+connect without it. It also runs when you reconnect or split a pane, because
+both are new logins. It never runs when Omassh comes back to a session that is
+still there. **External**, Files, tunnels and port checks leave it out.
+
+Omassh waits for a shell that takes a command, so the script never answers a
+question about a password, a passphrase or a host key. Until then the pane
+says that the snippet is waiting.
+
+- **Bash 5.1 or later, zsh and fish** say when they are ready. The snippet runs
+  at once, whatever the prompt looks like, and can have several lines.
+- **Other shells** get it once a line ending in `$`, `#`, `%`, `>` or `❯` has
+  been still for a moment. They take one line at a time, so keep the snippet on
+  one line, without tabs.
+- **If you type first** at the prompt, Omassh leaves you to it.
+- **If nothing happens**, choose **Run now** when the shell is ready, or
+  **Skip**. A full-screen program that starts with the login is one reason.
+
+Closing the window before the prompt appears drops the snippet for that
+session. Deleting a snippet clears it from the hosts and groups that ran it.
+
 ### Run a script on multiple hosts
 
 1. Press Enter on a snippet. The current session's host starts selected.
@@ -591,8 +621,11 @@ not transfer sessions. Omassh replaces it atomically and leaves unreadable
 or newer layouts alone. If a warning appears, close any second instance,
 check folder permissions and keep the original file for recovery.
 
-A catalog containing snippets requires a version 3 reader. Without snippets
-it requires version 2 if it has tunnel rules, or version 1 otherwise. The
+A catalog in which a host or group runs a snippet at login requires a version 4
+reader, which Omassh 0.25.0 and earlier are not. Clear **Run at login**
+everywhere before going back to one of them. A catalog containing other
+snippets requires version 3. Without snippets it requires version 2 if it has
+tunnel rules, or version 1 otherwise. The
 workspace file uses its own version. Multiple spaces or a single space
 renamed from **Default** require workspace version 3. Keeping just **Default**
 writes version 1, or version 2 while tracking live or failed tunnels.
@@ -740,7 +773,7 @@ The command palette also lists each record by name. Try searching for
 | Key | Action |
 |---|---|
 | Tab or Shift+Tab | Check the field and move forward or back |
-| Down or Up | Open suggestions for a group, credential, key path, jump or tags and move through them |
+| Down or Up | Open suggestions for a group, credential, key path, jump, login snippet or tags and move through them |
 | Space in the tag list | Toggle a tag. Enter finishes the selection |
 | Left or Right on authentication | Switch between private key, SSH agent and password |
 | Cmd+O or Ctrl+O in a key field | Browse for a private key |
@@ -755,7 +788,7 @@ Use the arrows, Home, End and Shift to select text. Standard select all,
 copy, cut and paste shortcuts work in regular fields. Ctrl+U clears the
 field. On save, Omassh highlights errors and selects the first invalid
 field. It checks duplicate names, addresses, ports from 1 to 65535,
-credential requirements, parent cycles and jump loops. Fix the highlighted
+credential requirements, parent cycles, jump loops and login snippets. Fix the highlighted
 value and save again. Failed saves leave the catalog unchanged.
 
 ### Private keys
@@ -1007,6 +1040,8 @@ tests cover selection as runs finish, pending overwrites, stale clicks and
 zoomed pane focus.
 Spaces tests exercise keyboard navigation, moving split tabs, failed saves,
 returning to empty spaces, older layouts and invalid session placements.
+The login snippet test signs in with a typed password, and checks that the
+script stays out of that question and runs once at the prompt behind it.
 The jump host test logs in through two of them in a row. Each accepts only its
 own key and forwards only to the next one.
 The SSH config tests ask the real client about every name and compare its
@@ -1027,6 +1062,7 @@ cargo test --locked -p omassh-app loopback_sftp -- --ignored
 cargo test --locked -p omassh-app loopback_reports_per_host -- --ignored
 cargo test --locked -p omassh-app an_imported_host -- --ignored
 cargo test --locked -p omassh-app loopback_hops -- --ignored
+cargo test --locked -p omassh-app a_login_snippet -- --ignored
 ```
 
 The regular suite uses temporary executables for discovery. On macOS or
@@ -1107,6 +1143,7 @@ handles recursive copies, progress, cancellation and publication.
 
 The snippet library, script editor, host selection and review live in
 `omassh-app/src/snippets`. Its `run.rs` owns the queue and output limits.
+`omassh-terminal/src/view/at_login.rs` decides when a login snippet is typed.
 Files and Snippets share the OpenSSH process setup and direct password
 check in `background.rs`. The Activity panel in `omassh-app/src/activity`
 reads these managers and the existing tunnel and session state. It keeps

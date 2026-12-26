@@ -63,6 +63,11 @@ pub struct Profile {
     pub user: String,
     pub key: String,
     pub jump: String,
+    /// The snippet for the first prompt of a new session. Left out when there
+    /// is none, because earlier builds refuse a record with a field they do
+    /// not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_login: Option<Id>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
@@ -147,6 +152,8 @@ pub struct Resolved {
     pub key: Value,
     pub jump: Value,
     pub credential: Value,
+    pub at_login: Value,
+    pub snippet: Option<Id>,
     pub method: Option<Method>,
     pub secret: Option<Reference>,
 }
@@ -188,6 +195,22 @@ impl Catalog {
         }
     }
 
+    pub fn snippet_named(&self, name: &str) -> Option<Id> {
+        self.snippets
+            .iter()
+            .find(|(_, s)| same(s.name.trim(), name))
+            .map(|(&id, _)| id)
+    }
+
+    /// Whatever ran it at login goes on without it, the way deleting a
+    /// credential clears its assignments.
+    pub fn remove_snippet(&mut self, id: Id) {
+        self.snippets.remove(&id);
+        for p in self.profiles_mut().filter(|p| p.at_login == Some(id)) {
+            p.at_login = None;
+        }
+    }
+
     pub fn ancestors(&self, mut group: Option<Id>) -> impl Iterator<Item = Id> + '_ {
         let mut seen = HashSet::new();
         std::iter::from_fn(move || {
@@ -219,6 +242,14 @@ impl Catalog {
             out.user.fill(&p.user, source);
             out.key.fill(&p.key, source);
             out.jump.fill(&p.jump, source);
+            if out.snippet.is_none()
+                && let Some((id, s)) = p
+                    .at_login
+                    .and_then(|id| Some((id, self.snippets.get(&id)?)))
+            {
+                out.at_login.fill(&s.name, source);
+                out.snippet = Some(id);
+            }
             if let Some(c) = p.credential.and_then(|id| self.credentials.get(&id)) {
                 out.credential.fill(&c.name, source);
                 if out.method.is_none() {

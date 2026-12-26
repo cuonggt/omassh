@@ -9,6 +9,8 @@
 //! the only road a Vietnamese, Japanese or Chinese input method can compose
 //! on, and the one dead keys (Option-e, e → é) arrive by.
 
+mod at_login;
+
 use crate::holder::{Endpoint, Link, Reader, Size, State};
 use crate::pty::Pty;
 use crate::sprites::{self, Sprite};
@@ -19,6 +21,8 @@ use std::io::Read;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::{ffi::OsString, path::Path};
+
+pub use at_login::{AtLogin, LoginChanged};
 
 actions!(terminal, [Copy, Paste]);
 
@@ -74,6 +78,7 @@ pub struct TerminalView {
     pub find_status: FindStatus,
     needle: String,
     find_task: Option<Task<()>>,
+    at_login: Option<AtLogin>,
     focus: FocusHandle,
     theme: Theme,
     font_size: Pixels,
@@ -255,6 +260,7 @@ impl TerminalView {
                                     cx.emit(exit);
                                 }
                             }
+                            s.look_for_prompt(cx);
                             cx.notify();
                         })
                         .is_err()
@@ -269,6 +275,7 @@ impl TerminalView {
                 let _ = this.update(cx, |s, cx| {
                     s.state = State::Ended(exit.0);
                     s.exit = Some(exit);
+                    s.look_for_prompt(cx);
                     cx.emit(exit);
                     cx.notify();
                 });
@@ -280,6 +287,7 @@ impl TerminalView {
                 state,
                 needle: String::new(),
                 find_task: None,
+                at_login: None,
                 find_status: Default::default(),
                 focus: cx.focus_handle(),
                 theme,
@@ -387,6 +395,7 @@ impl TerminalView {
         if self.state != State::Live || bytes.is_empty() {
             return;
         }
+        self.keys_before_login_snippet(bytes, cx);
         self.vt().scroll_to_bottom();
         self.vt().clear_selection();
         if self.pty.as_ref().is_some_and(|p| !p.write(bytes))

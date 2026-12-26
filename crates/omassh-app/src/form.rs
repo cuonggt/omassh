@@ -17,6 +17,7 @@ pub enum Field {
     User,
     Key,
     Jump,
+    AtLogin,
     Method,
     Password,
     TunnelHost,
@@ -38,6 +39,7 @@ impl Field {
             User => "Username",
             Key => "Private key path",
             Jump => "Jump host",
+            AtLogin => "Run at login",
             Method if kind == Kind::Tunnel => "Forwarding",
             TunnelHost => "SSH host",
             Listen => "Listen address and port",
@@ -48,7 +50,10 @@ impl Field {
     }
 
     pub fn offers_choices(self) -> bool {
-        matches!(self, Group | Tags | Credential | Key | Jump | TunnelHost)
+        matches!(
+            self,
+            Group | Tags | Credential | Key | Jump | AtLogin | TunnelHost
+        )
     }
 }
 
@@ -205,6 +210,9 @@ impl Editor {
                     e.values
                         .insert(Credential, data.credentials[&id].name.clone());
                 }
+                if let Some(s) = p.at_login.and_then(|id| data.snippets.get(&id)) {
+                    e.values.insert(AtLogin, s.name.clone());
+                }
             }
         }
         e.focus_on(if kind == Kind::Tunnel {
@@ -227,9 +235,15 @@ impl Editor {
                 &[Group, Tags],
                 &[Credential, User],
                 &[Key],
-                &[Jump],
+                &[Jump, AtLogin],
             ],
-            Kind::Group => &[&[Name], &[Group], &[Credential, User], &[Key], &[Jump]],
+            Kind::Group => &[
+                &[Name],
+                &[Group],
+                &[Credential, User],
+                &[Key],
+                &[Jump, AtLogin],
+            ],
             Kind::Credential => match self.method {
                 crate::catalog::Method::Key => &[&[Name], &[Method], &[User], &[Key]],
                 crate::catalog::Method::Agent => &[&[Name], &[Method], &[User]],
@@ -331,6 +345,7 @@ impl Editor {
                 .map(|(_, g)| g.name.clone())
                 .collect(),
             Credential => data.credentials.values().map(|c| c.name.clone()).collect(),
+            AtLogin => data.snippets.values().map(|s| s.name.clone()).collect(),
             TunnelHost => data.hosts.values().map(|h| h.name.clone()).collect(),
             Jump => data
                 .hosts
@@ -394,6 +409,7 @@ impl Editor {
             user: self.value(User).into(),
             key: self.value(Key).into(),
             jump: self.value(Jump).into(),
+            at_login: data.snippet_named(self.value(AtLogin)),
         }
     }
 
@@ -507,6 +523,9 @@ impl Editor {
                 && !valid_jump(&p.jump)
             {
                 errors.insert(Jump, "Use a saved host or user@host with an optional port.");
+            }
+            if !self.value(AtLogin).is_empty() && p.at_login.is_none() {
+                errors.insert(AtLogin, "Choose a saved snippet.");
             }
         }
         if (self.kind != Kind::Credential || self.method == crate::catalog::Method::Key)

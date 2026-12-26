@@ -435,3 +435,61 @@ fn snippets_validate_and_change_the_minimum_reader_only_while_present() {
     store.save(&mut data, None, &keychain).unwrap();
     assert_eq!(version(), 1);
 }
+
+#[test]
+fn a_login_snippet_is_inherited_and_only_then_needs_the_newest_reader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let keychain = Keychain::default();
+    let (mut store, _) = Store::open(tmp.path()).unwrap();
+    let db = rusqlite::Connection::open(tmp.path().join("catalog.sqlite3")).unwrap();
+    let version = || {
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let mut data = sample();
+    let mut snippet = |name: &str| {
+        let id = data.allocate();
+        let (name, script) = (name.into(), "cd /srv".into());
+        data.snippets.insert(id, Snippet { name, script });
+        id
+    };
+    let (shared, own) = (snippet("Shared"), snippet("Own"));
+    store.save(&mut data, None, &keychain).unwrap();
+    // An earlier Omassh can still read this, and refuses a field it does not
+    // know, so nothing may mention one.
+    assert_eq!(version(), 3);
+    let mentions = || {
+        db.query_row(
+            "SELECT count(*) FROM records WHERE data LIKE '%at_login%'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(mentions(), 0);
+
+    let web = data.named(Kind::Host, "web").unwrap();
+    let group = data.named(Kind::Group, "Production").unwrap();
+    data.groups.get_mut(&group).unwrap().profile.at_login = Some(shared);
+    store.save(&mut data, None, &keychain).unwrap();
+    assert_eq!((version(), mentions()), (4, 1));
+    let (_, mut data) = Store::open(tmp.path()).unwrap();
+    let login = |data: &Catalog| {
+        let r = data.resolve(&data.hosts[&web].profile);
+        (r.snippet, r.at_login.text, r.at_login.from)
+    };
+    let from = Some("Production".into());
+    assert_eq!(login(&data), (Some(shared), "Shared".into(), from));
+    data.hosts.get_mut(&web).unwrap().profile.at_login = Some(own);
+    assert_eq!(login(&data), (Some(own), "Own".into(), None));
+
+    let mut dangling = data.clone();
+    dangling.snippets.remove(&own);
+    assert!(store.save(&mut dangling, None, &keychain).is_err());
+    data.remove_snippet(own);
+    assert_eq!(login(&data).0, Some(shared));
+    data.remove_snippet(shared);
+    assert_eq!(login(&data), (None, String::new(), None));
+    store.save(&mut data, None, &keychain).unwrap();
+    assert_eq!((version(), mentions()), (1, 0));
+}

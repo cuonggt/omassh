@@ -309,6 +309,9 @@ impl Shell {
                     self.dispatch(Edit(Kind::Tunnel, None), cx)
                 }
                 ("p", Review(..) | Recover(_)) if !m.secondary(cx) => self.dispatch(Probe, cx),
+                ("s", Review(..) | Recover(_)) if !m.secondary(cx) => {
+                    self.dispatch(SkipSnippet, cx)
+                }
                 ("e", Review(..)) if m.secondary(cx) => self.dispatch(External, cx),
                 ("enter", Review(..) | Recover(_)) if m.secondary(cx) => {
                     self.dispatch(SavedLogin, cx)

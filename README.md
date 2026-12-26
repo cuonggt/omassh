@@ -59,8 +59,8 @@ A new installation starts empty. Create a host, or import the ones your
 - **[Tunnels](docs/desktop.md#ssh-tunnels).** Local, remote and dynamic
   forwards that outlive the window, say why they failed, and show when the
   route has changed underneath them.
-- **[Snippets](docs/desktop.md#snippets).** Paste a script into a terminal, or
-  review it and run it on several hosts at once.
+- **[Snippets](docs/desktop.md#snippets).** Paste a script into a terminal, run
+  it at every login, or review it and run it on several hosts at once.
 - **[Activity](docs/desktop.md#activity).** See what needs attention, peek at
   its output, and return to the same pane.
 - **[Find in terminal](docs/desktop.md#find-in-terminal)** through the whole

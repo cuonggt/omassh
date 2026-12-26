@@ -124,6 +124,33 @@ impl Frame {
         }
         out
     }
+
+    /// The cursor's row up to the cursor, so nothing of a prompt on the right.
+    fn before_cursor(&self) -> Option<String> {
+        let cursor = self.cursor?;
+        let row = self.rows.get(cursor.y as usize)?;
+        let mut line = String::new();
+        for cell in row.iter().take(cursor.x as usize) {
+            line.push_str(if cell.text.is_empty() {
+                " "
+            } else {
+                &cell.text
+            });
+        }
+        Some(line)
+    }
+}
+
+/// What the program at the other end seems to wait for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Prompt {
+    /// A shell that edits a command.
+    Ready,
+    /// A line that ends the way prompts do.
+    Likely,
+    /// A line that ends the way questions do, about a password for one.
+    Question,
+    Unknown,
 }
 
 struct Shared {
@@ -523,6 +550,38 @@ impl Vt {
 
     pub fn bracketed_paste(&self) -> bool {
         self.mode(BRACKETED_PASTE)
+    }
+
+    pub(crate) fn prompt(&mut self) -> Prompt {
+        // Tmux and editors take a paste too, but whoever draws a whole screen
+        // is no shell that just started.
+        if self.alt_screen() {
+            return Prompt::Unknown;
+        }
+        // Shells switch this on to edit a line and off to run it. Nothing that
+        // asks for a password does.
+        if self.bracketed_paste() {
+            return Prompt::Ready;
+        }
+        // Older ones never do, so there it takes a look at the line. Every
+        // question of ssh's own ends in a colon or a question mark. A server
+        // words its own as it likes.
+        let line = self.frame().before_cursor().unwrap_or_default();
+        let text = line.trim_end();
+        let secret = ["password", "passcode", "passphrase"]
+            .iter()
+            .any(|word| text.to_lowercase().contains(word));
+        if line.len() > text.len() + 1 {
+            Prompt::Unknown
+        } else if secret {
+            Prompt::Question
+        } else if text.ends_with(['$', '#', '%', '>', '❯']) {
+            Prompt::Likely
+        } else if text.ends_with([':', '?']) {
+            Prompt::Question
+        } else {
+            Prompt::Unknown
+        }
     }
 
     pub fn scroll_viewport(&mut self, delta: isize) {

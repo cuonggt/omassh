@@ -1,7 +1,7 @@
 //! Workspace actions for one terminal. Display names never change the
 //! destination, and the search string never crosses the PTY boundary.
 use super::*;
-use omassh_terminal::{Direction, FindStatus, Output, TerminalView};
+use omassh_terminal::{Direction, FindStatus, LoginChanged, Output, TerminalView};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub fn valid_name(name: &str) -> bool {
@@ -24,6 +24,8 @@ impl Shell {
             }
         })
         .detach();
+        cx.subscribe(&view, |_, _, _: &LoginChanged, cx| cx.notify())
+            .detach();
         view.update(cx, |t, _| t.use_option_as_alt(self.prefs.option_as_alt));
         self.terminals.insert(id, view);
     }

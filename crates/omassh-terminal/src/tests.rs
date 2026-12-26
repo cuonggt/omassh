@@ -460,3 +460,162 @@ fn snapshot_and_resize_are_not_unread_output() {
     assert!(reader.output_pending);
     assert_eq!(find(&mut reader, "new", None).total, 1);
 }
+
+#[test]
+fn a_prompt_is_told_from_a_question_and_from_a_program_with_a_screen_of_its_own() {
+    use vt::Prompt::*;
+    for (output, prompt) in [
+        ("", Unknown),
+        ("Last login: Fri Dec 25\r\n", Unknown),
+        ("Last login: Fri Dec 25\r\nme@web:~$ ", Likely),
+        ("web# ", Likely),
+        ("web%", Likely),
+        (r"C:\Users\me>", Likely),
+        ("\u{276f} ", Likely),
+        // Ends like a prompt, with the cursor somewhere else.
+        ("cost in $      ", Unknown),
+        ("50 %\r\n", Unknown),
+        ("me@web's password: ", Question),
+        ("PASSCODE> ", Question),
+        (
+            "Enter passphrase for key '/home/me/.ssh/id_ed25519': ",
+            Question,
+        ),
+        ("continue connecting (yes/no/[fingerprint])? ", Question),
+        // Whatever the prompt looks like, and with the time on the right.
+        ("\x1b[?2004h~ on main", Ready),
+        ("web$ \x1b[70G10:42\x1b[6G", Likely),
+        ("\x1b[?2004hweb$ ls\x1b[?2004l\r\n", Unknown),
+        ("\x1b[?1049h\x1b[?2004hweb$ ", Unknown),
+    ] {
+        let mut vt = vt();
+        vt.write(output.as_bytes());
+        assert_eq!(vt.prompt(), prompt, "{output:?}");
+    }
+}
+
+/// Answers what a login asks and what a shell reads, one line each.
+#[cfg(unix)]
+const LOGIN: &str = r#"
+    stty -echo; printf 'password: '; read -r secret; stty echo; echo
+    sleep "$1"; printf "$2"; read -r first
+    printf '\nsecret=<%s> first=<%s>\n' "$secret" "$first"; exec cat
+"#;
+
+#[cfg(unix)]
+struct LoginPane(gpui::Entity<crate::TerminalView>);
+#[cfg(unix)]
+impl gpui::Render for LoginPane {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        self.0.clone()
+    }
+}
+
+#[cfg(unix)]
+fn log_in<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    prompt: &str,
+    script: &str,
+) -> (
+    gpui::Entity<crate::TerminalView>,
+    &'a mut gpui::VisualTestContext,
+) {
+    cx.executor().allow_parking();
+    let args = ["-c", LOGIN, "sh", "0.2", prompt].map(Into::into);
+    let (pane, cx) = cx.add_window_view(|_, cx| {
+        let sh = std::path::Path::new("/bin/sh");
+        LoginPane(crate::TerminalView::open(sh, &args, None, theme(), 14, cx).unwrap())
+    });
+    let view = pane.read_with(cx, |pane, _| pane.0.clone());
+    view.update(cx, |t, cx| t.run_at_login("Work".into(), script, cx));
+    (view, cx)
+}
+
+/// Lets both clocks run: the program's own and the one the test holds.
+#[cfg(unix)]
+fn until(
+    cx: &mut gpui::VisualTestContext,
+    view: &gpui::Entity<crate::TerminalView>,
+    done: impl Fn(&crate::TerminalView) -> bool,
+) -> String {
+    for _ in 0..2000 {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        if view.read_with(cx, |t, _| done(t)) {
+            return view.read_with(cx, |t, _| t.visible_text());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{}", view.read_with(cx, |t, _| t.visible_text()));
+}
+
+#[cfg(unix)]
+fn typed_after_the_password(cx: &mut gpui::TestAppContext, prompt: &str) {
+    let (view, cx) = log_in(cx, prompt, "cd /srv && ls\n");
+    until(cx, &view, |t| t.visible_text().contains("password:"));
+    // Long past the time that a prompt gets to settle.
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    view.update(cx, |t, cx| {
+        // Asking for it by hand does not answer the question either.
+        t.type_login_snippet(cx);
+        assert!(t.at_login().unwrap().problem.is_some());
+        t.input(b"hunter2", cx);
+        t.input(b"\r", cx);
+        let waiting = t.at_login().unwrap();
+        assert!(waiting.problem.is_none() && !waiting.overtaken);
+    });
+    let screen = until(cx, &view, |t| t.visible_text().contains("first="));
+    assert!(screen.contains("secret=<hunter2>"), "{screen}");
+    let first = screen.split("first=").nth(1).unwrap();
+    assert!(first.contains("cd /srv && ls"), "{screen}");
+    view.read_with(cx, |t, _| assert!(t.at_login().is_none()));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires a local PTY"]
+fn a_login_snippet_leaves_the_password_alone_and_goes_to_the_prompt_after_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    typed_after_the_password(cx, "web$ ");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires a local PTY"]
+fn a_login_snippet_goes_to_a_shell_that_says_it_is_ready_whatever_its_prompt(
+    cx: &mut gpui::TestAppContext,
+) {
+    typed_after_the_password(cx, r"\033[?2004h~ on main ");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires a local PTY"]
+fn a_login_snippet_waits_for_the_user_who_was_typing_or_whose_shell_takes_one_line(
+    cx: &mut gpui::TestAppContext,
+) {
+    let several = "cd /srv\nls";
+    let (view, cx) = log_in(cx, "web$ ", several);
+    until(cx, &view, |t| t.visible_text().contains("password:"));
+    view.update(cx, |t, cx| t.input(b"x\rec", cx));
+    let screen = until(cx, &view, |t| t.at_login().unwrap().overtaken);
+    assert!(!screen.contains("/srv"), "{screen}");
+    // The rest of their command goes through as they typed it.
+    view.update(cx, |t, cx| t.input(b"ho\r", cx));
+    let screen = until(cx, &view, |t| t.visible_text().contains("first="));
+    assert!(screen.contains("first=<echo>"), "{screen}");
+    view.update(cx, |t, cx| {
+        t.type_login_snippet(cx);
+        assert!(t.at_login().unwrap().problem.unwrap().contains("one line"));
+        t.skip_login_snippet(cx);
+        assert!(t.at_login().is_none());
+    });
+    let screen = view.read_with(cx, |t, _| t.visible_text());
+    assert!(!screen.contains("/srv"), "{screen}");
+}

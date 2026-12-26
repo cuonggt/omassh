@@ -2,9 +2,10 @@
 //! argument vector from the catalog, never from a demo session or command.
 use crate::{
     Cmd, Overlay, Shell,
-    catalog::{Catalog, Connection, Id, Kind, Method},
+    catalog::{Catalog, Connection, Id, Kind, Method, Snippet},
     form::{valid_address, valid_jump},
     openssh::Client,
+    snippets::script_text,
     theme::*,
     workspace::Axis,
 };
@@ -39,6 +40,8 @@ pub(super) struct Plan {
     pub saved: Option<Reference>,
     pub connection: Connection,
     pub auth: String,
+    /// The snippet to type at the first prompt. Only a terminal has one.
+    pub at_login: Option<Id>,
     needs_password: bool,
     /// In the order that ssh meets them.
     pub hops: Vec<Hop>,
@@ -350,6 +353,7 @@ pub(super) fn build(data: &Catalog, id: Id, purpose: Use, ssh: Ssh) -> Result<Pl
         connection,
         auth,
         hops,
+        at_login: fields.snippet.filter(|_| matches!(purpose, Use::Terminal)),
         needs_password: fields.method == Some(Method::Password) && key.is_empty(),
     };
     match purpose {
@@ -559,6 +563,9 @@ impl Shell {
         let Ok((mut plan, client)) = ready else {
             return;
         };
+        if self.skip_snippet {
+            plan.at_login = None;
+        }
         let reference = plan.saved.clone().filter(|_| saved);
         if saved && reference.is_none() {
             return;
@@ -651,6 +658,10 @@ impl Shell {
         } else {
             None
         };
+        let snippet = plan
+            .at_login
+            .and_then(|id| self.ws.catalog.snippets.get(&id))
+            .cloned();
         if !self.demo() {
             let executable = crate::program()?;
             let program = self.client()?.to_owned();
@@ -668,6 +679,7 @@ impl Shell {
             )?;
             self.record_launch(host, &self.ws.sessions[&id].connection.clone(), false);
             self.attach_session(id, true, cx);
+            self.run_at_login(id, snippet, cx);
             return Ok(());
         }
         let terminal = TerminalView::open(
@@ -685,7 +697,71 @@ impl Shell {
             .detach();
         let id = self.ws.open_ssh(host, plan.connection, axis);
         self.bind_session(id, terminal, cx);
+        self.run_at_login(id, snippet, cx);
         Ok(())
+    }
+
+    fn run_at_login(&mut self, id: Id, snippet: Option<Snippet>, cx: &mut Context<Self>) {
+        if let (Some(view), Some(s)) = (self.terminals.get(&id), snippet) {
+            view.update(cx, |t, cx| t.run_at_login(s.name, &s.script, cx));
+        }
+    }
+
+    /// The script runs as soon as the login is through, so it is part of what
+    /// gets reviewed.
+    fn login_snippet(&self, id: Id, cx: &mut Context<Self>) -> Option<Div> {
+        let c = self.prefs.colors();
+        let snippet = self.ws.catalog.snippets.get(&id)?;
+        let skip = self.skip_snippet;
+        let action = if skip { "Run it" } else { "Skip once" };
+        Some(
+            col()
+                .gap(px(6.))
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .w(px(108.))
+                                .flex_none()
+                                .text_color(rgb(c.muted))
+                                .child("Run at login"),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .when(skip, |d| d.line_through().text_color(rgb(c.dim)))
+                                .child(snippet.name.clone()),
+                        )
+                        .child(spacer())
+                        .child(
+                            self.button("skip-snippet", action, Cmd::SkipSnippet, cx)
+                                .h(px(26.))
+                                .px(px(7.))
+                                .gap(px(6.))
+                                .flex_none()
+                                .text_color(rgb(c.blue))
+                                .child(action)
+                                .child(key("S", c)),
+                        ),
+                )
+                .when(!skip, |d| {
+                    d.child(
+                        sideways(div().id("login-script"))
+                            .max_h(px(84.))
+                            .overflow_y_scroll()
+                            .px(px(9.))
+                            .py(px(7.))
+                            .rounded(px(6.))
+                            .bg(rgb(c.base))
+                            .font_family(omassh_terminal::mono())
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .child(script_text(&snippet.script)),
+                    )
+                }),
+        )
     }
 
     pub fn review(&self, host: Id, axis: Option<Axis>, cx: &mut Context<Self>) -> Div {
@@ -714,6 +790,7 @@ impl Shell {
         };
         let mut body = col().px(px(20.)).py(px(14.)).gap(px(10.));
         let valid = details.is_ok() && client.is_ok();
+        let snippet = details.as_ref().ok().and_then(|plan| plan.at_login);
         if let Ok(plan) = details {
             let jump_key = plan.jump_key();
             let others = plan.hops.iter().any(|hop| hop.key.is_empty());
@@ -746,6 +823,8 @@ impl Shell {
                 );
             }
         }
+        // Near the top, so a long review cannot push it out of sight.
+        body = body.children(snippet.and_then(|id| self.login_snippet(id, cx)));
         if let Ok(path) = client {
             body = body.child(field("Client", path.to_string_lossy().into_owned()));
         }
@@ -790,7 +869,9 @@ impl Shell {
             );
         }
         let explanation = if reconnect {
-            "A new login replaces this pane’s old output. Check the current host settings above. Previous commands won’t run again."
+            "A new login replaces this pane’s old output. Check the current host settings above. Commands you typed before won’t run again."
+        } else if snippet.is_some() && !self.skip_snippet {
+            "Verify new host fingerprints. The snippet runs at the first prompt. External opens a separate terminal, where it does not run."
         } else {
             "Verify new host fingerprints. Connect keeps the shell in Omassh across restarts. External opens a separate terminal and prompts there."
         };
@@ -932,7 +1013,7 @@ impl Shell {
 mod tests {
     use super::{Ssh, Use, build, label, plan, shell_quote, windows_quote};
     use crate::{
-        catalog::{Catalog, Profile},
+        catalog::{Catalog, Profile, Snippet},
         mock,
         openssh::{Client, Source},
     };
@@ -1262,6 +1343,30 @@ mod tests {
             assert_eq!(rest, original);
             let expected: &[&str] = &["-o", "ServerAliveInterval=30"];
             assert_eq!(added, if asks { expected } else { &[] }, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_login_snippet_is_for_a_terminal_and_never_in_the_arguments() {
+        let mut db = crate::mock::sample();
+        let plain = plan(&db, 0).unwrap();
+        assert_eq!(plain.at_login, None);
+        let id = db.allocate();
+        db.snippets.insert(
+            id,
+            Snippet {
+                name: "Work".into(),
+                script: "cd /srv/api".into(),
+            },
+        );
+        let group = db.hosts[&0].profile.group.unwrap();
+        db.groups.get_mut(&group).unwrap().profile.at_login = Some(id);
+        let terminal = plan(&db, 0).unwrap();
+        assert_eq!(terminal.at_login, Some(id));
+        assert_eq!(terminal.args, plain.args);
+        for purpose in [Use::Files, Use::Script] {
+            let other = build(&db, 0, purpose, Ssh::default()).unwrap();
+            assert_eq!(other.at_login, None);
         }
     }
 

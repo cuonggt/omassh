@@ -26,6 +26,8 @@ fn wait_for(
 ) {
     let start = Instant::now();
     loop {
+        // A prompt gets a moment to settle, on the clock the test holds.
+        cx.executor().advance_clock(Duration::from_millis(50));
         cx.run_until_parked();
         if cx.update(|cx| check(view.read(cx))) {
             break;
@@ -152,6 +154,13 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
             })
         };
         let first = attach(cx, true);
+        cx.update(|cx| {
+            first.update(cx, |t, cx| {
+                t.run_at_login("Work".into(), "ran=login; echo ran-at-$ran", cx)
+            })
+        });
+        let ran = |t: &TerminalView| t.visible_text().matches("\nran-at-login\n").count();
+        wait_for(cx, &first, |t| ran(t) == 1);
         wait_for(cx, &first, |t| {
             t.state == State::Live && t.visible_text().contains("omassh $")
         });
@@ -181,6 +190,12 @@ fn loopback(cx: &mut gpui::TestAppContext, mode: Mode) {
         let second = attach(cx, false);
         wait_for(cx, &second, |t| {
             t.state == State::Live && t.visible_text().contains("away=42")
+        });
+        // The same login, so nothing to run again.
+        cx.update(|cx| {
+            let t = second.read(cx);
+            assert!(t.at_login().is_none());
+            assert_eq!(ran(t), 1, "{}", t.visible_text());
         });
         cx.update(|cx| second.update(cx, |t, cx| t.input(b"echo after=$session/$$\r", cx)));
         wait_for(cx, &second, |t| {

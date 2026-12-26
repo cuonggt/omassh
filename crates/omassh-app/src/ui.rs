@@ -657,6 +657,55 @@ impl Shell {
             .is_none_or(|t| t.read(cx).visible_text().trim().is_empty())
     }
 
+    /// Over the terminal rather than under it: taking a row away would resize
+    /// the remote shell just as it starts.
+    fn waiting_snippet(&self, id: Id, cx: &mut Context<Self>) -> Option<Div> {
+        let c = self.prefs.colors();
+        let (text, color) = {
+            let login = self.terminals.get(&id)?.read(cx).at_login()?;
+            if let Some(problem) = login.problem {
+                (problem.to_owned(), c.amber)
+            } else if login.overtaken {
+                let text = format!("“{}” did not run, because you started typing.", login.name);
+                (text, c.muted)
+            } else {
+                (
+                    format!("“{}” runs at the first prompt.", login.name),
+                    c.muted,
+                )
+            }
+        };
+        let action = |name: &'static str, cmd, cx: &mut Context<Self>| {
+            self.button((name, id), name, cmd, cx)
+                .flex_none()
+                .h(px(24.))
+                .px(px(7.))
+                .text_color(rgb(c.blue))
+                .child(name)
+        };
+        Some(
+            row()
+                .absolute()
+                .bottom(px(8.))
+                .left(px(8.))
+                .right(px(8.))
+                .gap(px(6.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .py(px(4.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(rgb(c.line))
+                .bg(rgb(c.raised))
+                .text_size(px(12.))
+                .occlude()
+                .child(icon(Icon::Script).size(px(14.)).text_color(rgb(c.dim)))
+                .child(div().flex_1().min_w_0().text_color(rgb(color)).child(text))
+                .child(action("Run now", Cmd::TypeSnippet(id), cx))
+                .child(action("Skip", Cmd::DropSnippet(id), cx)),
+        )
+    }
+
     fn pane(&self, id: Id, b: Rect, split: bool, zoom: bool, cx: &mut Context<Self>) -> Div {
         let c = self.prefs.colors();
         let s = &self.ws.sessions[&id];
@@ -898,14 +947,16 @@ impl Shell {
             );
         }
         if let Some(view) = self.terminals.get(&id) {
-            return pane.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(view.clone()),
-            );
+            return pane
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(view.clone()),
+                )
+                .children(self.waiting_snippet(id, cx));
         }
         let font = self.prefs.font as f32;
         let family = omassh_terminal::mono();

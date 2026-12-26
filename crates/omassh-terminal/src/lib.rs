@@ -24,7 +24,7 @@ pub(crate) fn sockets() -> PathBuf {
 }
 
 pub use fonts::{mono, sans};
-pub use view::{Exit, Output, TerminalView, init};
+pub use view::{AtLogin, Exit, LoginChanged, Output, TerminalView, init};
 pub use vt::{Direction, FindStatus, Rgb, Theme};
 
 #[cfg(test)]

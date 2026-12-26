@@ -238,7 +238,12 @@ impl Shell {
         } else {
             format!("via {}", set.jump.text)
         };
-        [set.user.text.as_str(), login, &jump]
+        let snippet = if set.at_login.text.is_empty() {
+            String::new()
+        } else {
+            format!("runs {}", set.at_login.text)
+        };
+        [set.user.text.as_str(), login, &jump, &snippet]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()

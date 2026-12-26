@@ -115,7 +115,7 @@ fn load(db: &Connection) -> Result<(String, Catalog)> {
         .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
         .map_err(|_| BROKEN)?
     {
-        1..=3 => (),
+        1..=4 => (),
         0 => return Err(BROKEN),
         _ => return Err(NEWER),
     }
@@ -250,6 +250,11 @@ impl Catalog {
                     .is_some_and(|id| !self.credentials.contains_key(&id))
             {
                 return Err("A group or credential is missing. Repair its links first.");
+            }
+            if p.at_login
+                .is_some_and(|id| !self.snippets.contains_key(&id))
+            {
+                return Err("A snippet that runs at login is missing. Choose another one.");
             }
             if [&p.user, &p.key, &p.jump]
                 .iter()
@@ -414,7 +419,9 @@ impl Store {
         data.validate()?;
         // The minimum reader version changes atomically with the records.
         let version = |c: &Catalog| {
-            if !c.snippets.is_empty() {
+            if c.profiles().any(|p| p.at_login.is_some()) {
+                4
+            } else if !c.snippets.is_empty() {
                 3
             } else if !c.tunnels.is_empty() {
                 2

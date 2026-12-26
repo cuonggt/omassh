@@ -404,7 +404,7 @@ fn editing_a_group_updates_only_new_connections_and_escape_preserves_the_termina
         assert_eq!(s.ws.sessions[&1].connection.user, "deploy");
     });
     keys(cx, "cmd-e", "ctrl-shift-h");
-    cx.simulate_keystrokes("shift-tab down escape");
+    cx.simulate_keystrokes("shift-tab shift-tab down escape");
     shell.read_with(cx, |s, _| {
         let e = s.editor.as_ref().unwrap();
         assert_eq!(e.focus, Field::Jump);
@@ -784,7 +784,7 @@ fn an_invalid_jump_gets_scrolled_into_view_at_the_minimum_size(cx: &mut TestAppC
     let (shell, cx) = cx.add_window_view(Shell::new);
     cx.simulate_resize(gpui::size(px(740.), px(470.)));
     keys(cx, "cmd-n", "ctrl-shift-n");
-    cx.simulate_keystrokes("shift-tab b a d space h o p enter");
+    cx.simulate_keystrokes("shift-tab shift-tab b a d space h o p enter");
     cx.simulate_keystrokes("w e b tab h o s t enter");
     shell.read_with(cx, |s, _| {
         assert_eq!(s.editor.as_ref().unwrap().focus, Field::Jump)
@@ -1140,6 +1140,184 @@ fn interactive_openssh_survives_detach_and_propagates_resize_and_exit(cx: &mut T
         assert!(start.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(15));
     }
+    server.stop();
+}
+
+fn add_snippet(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext, script: &str) -> usize {
+    shell.update(cx, |s, cx| {
+        let id = s.ws.catalog.allocate();
+        s.ws.catalog.snippets.insert(
+            id,
+            crate::catalog::Snippet {
+                name: "Work".into(),
+                script: script.into(),
+            },
+        );
+        cx.notify();
+        id
+    })
+}
+
+#[gpui::test]
+fn a_snippet_chosen_for_login_is_reviewed_skipped_once_and_cleared_when_deleted(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    let snippet = add_snippet(&shell, cx, "cd /srv/api\nls");
+    let edit = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                s.dispatch(crate::Cmd::Edit(Kind::Host, Some(0)), cx);
+                s.editor.as_mut().unwrap().focus_on(Field::AtLogin);
+            })
+        });
+        cx.run_until_parked();
+    };
+    edit(cx);
+    cx.simulate_keystrokes("n o p e enter");
+    shell.read_with(cx, |s, _| {
+        let e = s.editor.as_ref().unwrap();
+        assert!(e.errors.contains_key(&Field::AtLogin));
+    });
+    cx.simulate_keystrokes("ctrl-u down enter enter");
+    shell.read_with(cx, |s, _| {
+        assert!(s.editor.is_none());
+        assert_eq!(s.ws.catalog.hosts[&0].profile.at_login, Some(snippet));
+    });
+    // Opening it again and saving changes nothing.
+    edit(cx);
+    cx.simulate_keystrokes("enter");
+    let review = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                s.dispatch(crate::Cmd::Show(Overlay::Review(0, None)), cx)
+            })
+        });
+        cx.run_until_parked();
+    };
+    review(cx);
+    click(cx, "Skip once");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Run it").is_some());
+    cx.simulate_keystrokes("s");
+    shell.read_with(cx, |s, _| assert!(!s.skip_snippet));
+    cx.simulate_keystrokes("s escape");
+    review(cx);
+    shell.read_with(cx, |s, _| assert!(!s.skip_snippet));
+    cx.simulate_keystrokes("escape");
+
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.dispatch(crate::Cmd::Show(Overlay::Snippets), cx)
+        })
+    });
+    keys(cx, "cmd-shift-backspace", "ctrl-shift-backspace");
+    keys(cx, "cmd-enter", "ctrl-enter");
+    shell.read_with(cx, |s, _| {
+        assert!(s.ws.catalog.snippets.is_empty());
+        assert_eq!(s.ws.catalog.hosts[&0].profile.at_login, None);
+    });
+}
+
+#[gpui::test]
+#[ignore = "requires OpenSSH, a local PTY and loopback"]
+fn a_login_snippet_waits_for_the_password_and_leaves_the_shell_where_it_went(
+    cx: &mut TestAppContext,
+) {
+    use crate::catalog::{Credential, Host, Method, Profile};
+    use omassh_loopback::{Login, Server};
+    use std::time::{Duration, Instant};
+    let dir = omassh_loopback::scratch();
+    let scratch = dir.path();
+    let server = Server::start(scratch, Login::Password);
+    // The other tests have nobody to answer. Here ssh has to ask.
+    let config = scratch.join("ssh_config");
+    let asks = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("BatchMode yes", "BatchMode no");
+    std::fs::write(&config, asks).unwrap();
+    cx.executor().allow_parking();
+    cx.update(omassh_terminal::init);
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    let snippet = add_snippet(&shell, cx, "cd / && echo \"now in $PWD\"\n");
+    shell.update(cx, |s, cx| {
+        s.ssh = Some(crate::openssh::isolated_report());
+        s.test_config = Some(config);
+        let data = &mut s.ws.catalog;
+        let login = data.allocate();
+        data.credentials.insert(
+            login,
+            Credential {
+                name: "Loopback".into(),
+                method: Method::Password,
+                user: "tester".into(),
+                ..Default::default()
+            },
+        );
+        let id = data.allocate();
+        data.put_host(
+            id,
+            Host {
+                name: "loopback".into(),
+                addr: "127.0.0.1".into(),
+                port: Some(server.port),
+                profile: Profile {
+                    credential: Some(login),
+                    at_login: Some(snippet),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        cx.notify();
+    });
+    let connect = |cx: &mut VisualTestContext, keys: &str| {
+        let before = shell.read_with(cx, |s, _| s.ws.active());
+        click(cx, "Connect with OpenSSH");
+        cx.simulate_keystrokes("l o o p b a c k enter");
+        cx.simulate_keystrokes(keys);
+        let start = Instant::now();
+        while shell.read_with(cx, |s, _| s.ws.active()) == before {
+            assert!(start.elapsed() < Duration::from_secs(20), "no session");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        opened(&shell, cx)
+    };
+    let view = connect(cx, "enter");
+    let wait = |cx: &mut VisualTestContext, expected: &str| {
+        let start = Instant::now();
+        loop {
+            // The time a prompt gets to settle is on the test's own clock.
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            let text = view.read_with(cx, |t, _| t.visible_text());
+            if text.contains(expected) {
+                return text;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "missing {expected} in {text}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    wait(cx, "password:");
+    click(cx, "Run now");
+    let problem = view.read_with(cx, |t, _| t.at_login().unwrap().problem);
+    assert!(problem.unwrap().starts_with("Answer the question"));
+    cx.simulate_input(&server.password);
+    cx.simulate_keystrokes("enter");
+    wait(cx, "\nnow in /\n");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Run now").is_none());
+    cx.simulate_input("echo \"still $PWD\"");
+    cx.simulate_keystrokes("enter");
+    let screen = wait(cx, "\nstill /\n");
+    assert_eq!(screen.matches("\nnow in /\n").count(), 1, "{screen}");
+
+    let skipped = connect(cx, "s enter");
+    skipped.read_with(cx, |t, _| assert!(t.at_login().is_none()));
     server.stop();
 }
 

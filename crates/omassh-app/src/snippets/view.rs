@@ -31,6 +31,11 @@ fn heading(name: impl Into<SharedString>) -> Div {
         .child(name.into())
 }
 
+/// Laid out for reading. What runs is always the saved script.
+pub fn script_text(code: &str) -> String {
+    code.replace("\r\n", "\n").replace('\t', "    ")
+}
+
 impl Shell {
     fn snippet_button(
         &self,
@@ -98,7 +103,7 @@ impl Shell {
                 .font_family(omassh_terminal::mono())
                 .text_size(px(12.))
                 .line_height(px(20.))
-                .child(code.replace("\r\n", "\n").replace('\t', "    ")),
+                .child(script_text(&code)),
         )
     }
 
@@ -426,8 +431,13 @@ impl Shell {
                     );
                     (info, "Paste", A::Send)
                 } else {
+                    let used = data.profiles().filter(|p| p.at_login == Some(id)).count();
                     (
-                        "Remove this snippet from the desktop library?".into(),
+                        match used {
+                            0 => "Remove this snippet from the desktop library?".into(),
+                            1 => "One host or group runs this at login and will stop.".into(),
+                            n => format!("{n} hosts and groups run this at login and will stop."),
+                        },
                         "Delete",
                         A::Remove(id),
                     )

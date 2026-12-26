@@ -79,6 +79,9 @@ enum Cmd {
     Probe,
     External,
     ConfirmConnect,
+    SkipSnippet,
+    TypeSnippet(Id),
+    DropSnippet(Id),
     SelectTunnel(Id),
     TunnelStart(Id),
     TunnelStop(Id),
@@ -161,6 +164,8 @@ struct Shell {
     #[cfg(test)]
     test_config: Option<PathBuf>,
     connect_error: Option<&'static str>,
+    /// For the review that is open, not for the next one.
+    skip_snippet: bool,
     prefs: Settings,
     preferences: preferences::Preferences,
     ssh: Option<openssh::Report>,
@@ -231,6 +236,7 @@ impl Shell {
             #[cfg(test)]
             test_config: None,
             connect_error: None,
+            skip_snippet: false,
             ssh: None,
             ssh_task: None,
             newer_version: None,
@@ -393,9 +399,22 @@ impl Shell {
         if cmd == RefreshTunnels {
             return self.watch_tunnels(cx);
         }
+        if let TypeSnippet(id) | DropSnippet(id) = cmd {
+            if let Some(view) = self.terminals.get(&id) {
+                view.update(cx, |t, cx| match cmd {
+                    TypeSnippet(_) => t.type_login_snippet(cx),
+                    _ => t.skip_login_snippet(cx),
+                });
+            }
+            return;
+        }
         self.key_task = None;
         if cmd == Probe {
             return self.check_port(cx);
+        }
+        if cmd == SkipSnippet {
+            self.skip_snippet = !self.skip_snippet;
+            return cx.notify();
         }
         self.checking = None;
         self.reachability = None;
@@ -444,6 +463,7 @@ impl Shell {
             return;
         }
         self.connect_error = None;
+        self.skip_snippet = false;
         let previous = self.overlay;
         self.activity.forget_jump();
         self.editor = None;
@@ -457,7 +477,8 @@ impl Shell {
         match cmd {
             Pref(_) | Space(_) | ActivityAction(_) | Snip(_) | Import(_) | File(_)
             | SelectTunnel(_) | TunnelStart(_) | TunnelStop(_) | RefreshTunnels | CopyPublicKey
-            | External | Probe | ConfirmConnect | SavedLogin | Step(_) | SaveName(_) => {
+            | External | Probe | ConfirmConnect | SkipSnippet | TypeSnippet(_) | DropSnippet(_)
+            | SavedLogin | Step(_) | SaveName(_) => {
                 unreachable!()
             }
             EraseHistory => self.erase_history(previous),
